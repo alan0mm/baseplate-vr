@@ -6,7 +6,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { createPhysics, CFG, LEGACY } from './physics.js';
-import { LEVEL, solidOf } from './level.js';
+import { LEVEL, BANANAS, solidOf } from './level.js';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);
@@ -186,6 +186,24 @@ test('Prise au mur rechargée après avoir touché le sol (s)', '1,0 ± 0,05', c
       if (a && start < 0) start = t; if (!a && start >= 0 && end < 0) end = t; } });
   return start < 0 ? 0 : (end < 0 ? 9 : end - start);
 }, v => Math.abs(v - 1) <= 0.05);
+
+test('Bananes : dans un bloc ou flottant dans le vide', '0', cfg => {
+  const P = createPhysics(solids, cfg);
+  let bad = 0;
+  for (const [x, y, z] of BANANAS) {
+    const inside = P.deepest(V(x, y, z), 0.15);
+    const below = P.deepest(V(x, y - 0.35, z), 0.05);     // il faut une surface juste en dessous
+    if (inside || !below) { bad++; console.warn('banane mal placée', x, y, z); }
+  }
+  return bad;
+}, v => v === 0);
+
+test('Zone de test (20, 20) toujours dégagée', 'oui', cfg => {
+  const P = createPhysics(solids, cfg);
+  for (let x = 14; x <= 26; x += 0.5) for (let z = 8; z <= 26; z += 0.5)
+    if (P.deepest(V(x, 1, z), 1.0)) return 'non';
+  return 'oui';
+}, v => v === 'oui');
 
 // trace d'un scénario : ?trace=wall
 const tr = new URLSearchParams(location.search).get('trace');

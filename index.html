@@ -16,13 +16,13 @@
 </script>
 </head>
 <body>
-<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout.</div>
+<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout. Ramasse toutes les bananes : parcours au nord, tour à l'est, forêt à l'ouest, cheminée au sud. Ta montre est au poignet gauche.</div>
 <script type="module">
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createPhysics, CFG } from './physics.js';   // toute la physique (testée dans test.html)
-import { LEVEL, solidOf } from './level.js';          // la carte
+import { LEVEL, BANANAS, solidOf } from './level.js'; // la carte et les bananes
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -38,7 +38,7 @@ document.body.appendChild(VRButton.createButton(renderer));
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87b8e8);
-scene.fog = new THREE.Fog(0x87b8e8, 60, 170);
+scene.fog = new THREE.Fog(0x87b8e8, 80, 220);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x556644, 1.2));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(10, 20, 6);
@@ -281,9 +281,100 @@ function updateAvatar() {
   });
 }
 
+// ---------- Bananes à ramasser ----------
+const bananaGeo = new THREE.TorusGeometry(0.13, 0.04, 8, 18, Math.PI * 0.75);
+const bananaMat = new THREE.MeshStandardMaterial({ color: 0xffd93b, emissive: 0x6b5200, roughness: 0.5 });
+const bananas = BANANAS.map(([x, y, z], i) => {
+  const m = new THREE.Mesh(bananaGeo, bananaMat);
+  m.position.set(x, y, z);
+  m.rotation.set(0.3, i, Math.PI * 0.6);
+  scene.add(m);
+  return { mesh: m, base: y, taken: false };
+});
+const PICK_RADIUS = 0.35;   // une main ou la tête à moins de ça → ramassée
+let collected = 0, startTime = null, finishTime = null;
+let best = parseFloat(localStorage.getItem('baseplate-best') || 'NaN');
+
+// petit son quand on ramasse
+let audio = null;
+function ding(freq) {
+  try {
+    audio = audio || new AudioContext();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = freq; o.type = 'triangle';
+    g.gain.setValueAtTime(0.25, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);
+    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.25);
+  } catch (e) { /* pas de son : pas grave */ }
+}
+
+// montre au poignet gauche : bananes + chrono
+const hudCanvas = document.createElement('canvas');
+hudCanvas.width = 256; hudCanvas.height = 128;
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+const hud = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.07),
+  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true }));
+scene.add(hud);
+// la montre suit la main gauche AFFICHÉE (même quand elle est accrochée au sol) et la rotation de la manette
+const HUD_OFFSET = new THREE.Vector3(0, 0.09, 0.15);                 // au-dessus du poignet, hors de la boule
+const HUD_TILT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 3, 0, 0)); // incliné vers le visage
+function placeHud(force) {
+  const L = handedness[0] === 'left' ? 0 : 1;
+  hud.visible = force || grips[L].visible;              // cachée si la manette n'est pas suivie
+  const q = grips[L].getWorldQuaternion(new THREE.Quaternion());
+  hud.position.copy(HUD_OFFSET).applyQuaternion(q).add(handMeshes[L].position);
+  hud.quaternion.copy(q).multiply(HUD_TILT);
+}
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+let hudText = '';
+function drawHud(now) {
+  const time = startTime === null ? 0 : ((finishTime ?? now) - startTime);
+  const line2 = finishTime !== null ? `BRAVO ! ${fmt(time)}` : (startTime === null ? 'trouve les bananes' : fmt(time));
+  const line3 = isNaN(best) ? '' : `record ${fmt(best)}`;
+  const text = `${collected}/${bananas.length}|${line2}|${line3}`;
+  if (text === hudText) return;                         // on ne redessine que si ça change
+  hudText = text;
+  const g = hudCanvas.getContext('2d');
+  g.clearRect(0, 0, 256, 128);
+  g.fillStyle = 'rgba(20,20,30,0.75)'; g.beginPath(); g.roundRect(0, 0, 256, 128, 24); g.fill();
+  g.fillStyle = '#ffd93b'; g.font = 'bold 46px system-ui'; g.fillText(`🍌 ${collected}/${bananas.length}`, 18, 52);
+  // le texte rétrécit s'il est trop long pour tenir sur la montre
+  const fit = (txt, size, weight, y, color) => {
+    g.fillStyle = color;
+    do { g.font = `${weight} ${size}px system-ui`; size--; } while (g.measureText(txt).width > 220 && size > 10);
+    g.fillText(txt, 18, y);
+  };
+  fit(line2, 30, 'bold', 92, '#fff');
+  fit(line3, 22, '', 118, '#aab');
+  hudTex.needsUpdate = true;
+}
+
+function updateBananas(now, S) {
+  const head = _v1.copy(camera.position).add(rig.position);
+  for (const b of bananas) {
+    if (b.taken) continue;
+    b.mesh.rotation.y += 0.03;
+    b.mesh.position.y = b.base + 0.06 * Math.sin(now * 2 + b.base);
+    const p = b.mesh.position;
+    if (p.distanceTo(head) < PICK_RADIUS + 0.1 || S.hands.some(h => p.distanceTo(h.display) < PICK_RADIUS)) {
+      b.taken = true; b.mesh.visible = false; collected++;
+      if (startTime === null) startTime = now;
+      ding(660 + collected * 20);
+      if (collected === bananas.length) {
+        finishTime = now;
+        const t = finishTime - startTime;
+        if (isNaN(best) || t < best) { best = t; localStorage.setItem('baseplate-best', String(t)); }
+        setTimeout(() => ding(1320), 150); setTimeout(() => ding(1760), 300);
+      }
+    }
+  }
+  drawHud(now);
+}
+
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
 const DEMO = new URLSearchParams(location.search).has('demo');
+if (DEMO) window.dbg = { THREE, scene, camera, grips, hud, rig, handMeshes, get avatar() { return avatar; } };
 const demoCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 100);
 const _e = new THREE.Euler();
 function demoPose(t) {
@@ -292,9 +383,12 @@ function demoPose(t) {
   grips[0].quaternion.setFromEuler(_e.set(0.8 * Math.sin(t * 1.3), 0, 1.5 * Math.sin(t)));   // on tourne le poignet
   grips[1].position.set(0.3 + 0.3 * Math.sin(t * 0.7), 1.25 + 0.25 * Math.cos(t), -0.35 - 0.15 * Math.cos(t));
   grips[1].quaternion.setFromEuler(_e.set(-0.6, 0.8 * Math.sin(t * 0.9), -1.2 * Math.sin(t * 1.1)));
+  grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const view = parseFloat(new URLSearchParams(location.search).get('view') || '0');
   demoCam.position.set(rig.position.x + 2.2 * Math.sin(view), rig.position.y + 1.5, rig.position.z - 0.3 + 2.2 * Math.cos(view));
   demoCam.lookAt(rig.position.x, rig.position.y + 1.25, rig.position.z - 0.3);
+  const cam = new URLSearchParams(location.search).get('cam');   // ?cam=x,y,z,visée x,y,z
+  if (cam) { const c = cam.split(',').map(Number); demoCam.position.set(c[0], c[1], c[2]); demoCam.lookAt(c[3], c[4], c[5]); }
 }
 
 // ---------- Boucle de jeu ----------
@@ -311,8 +405,12 @@ renderer.setAnimationLoop(() => {
   rig.position.copy(S.rig);
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
   updateAvatar();
-  if (demo && avatar) avatar.bones.Tete.traverse(o => { if (o.isMesh) o.visible = true; });
-  renderer.render(scene, demo ? demoCam : camera);
+  updateBananas(clock.elapsedTime, S);
+  placeHud(false);
+  const fp = demo && new URLSearchParams(location.search).has('fp');   // ?demo&fp : vue à la 1re personne
+  if (fp) camera.rotation.x = -0.45;
+  if (demo && !fp && avatar) avatar.bones.Tete.traverse(o => { if (o.isMesh) o.visible = true; });
+  renderer.render(scene, demo && !fp ? demoCam : camera);
 });
 
 window.addEventListener('resize', () => {
