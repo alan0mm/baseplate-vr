@@ -64,6 +64,12 @@ export const PROP_CFG = {
   GRAVITY: 9.8, BOUNCE: 0.25, FLOOR_FRICTION: 8, RIGHTING: 5, MAX_SPEED: 15, MAX_STEP: 0.05, FLOOR_MIN_UP: 0.6,
   BALLS: [[0, 0.2, 0, 0.2], [0, 0.42, 0, 0.2], [0, 0.66, 0.01, 0.17]],   // [x, y, z, rayon]
 };
+// un bras arraché : pos = le bout côté épaule, le bras va vers +Y (0,71 m jusqu'au bout de la boule) ;
+// il ne se redresse pas, il reste couché là où il tombe
+export const ARM_CFG = {
+  ...PROP_CFG, RIGHTING: 0, FLOOR_FRICTION: 6, LAY_FLAT: 6,   // posé sur un bout, il bascule à plat
+  BALLS: [[0, 0.06, 0, 0.09], [0, 0.22, 0, 0.08], [0, 0.38, 0, 0.08], [0, 0.54, 0, 0.08], [0, 0.71, 0, 0.1]],
+};
 export function createProp(solids, pos, yaw = 0, cfg = PROP_CFG) {
   const C = cfg;
   const deepest = (p, r) => {
@@ -118,7 +124,19 @@ export function createProp(solids, pos, yaw = 0, cfg = PROP_CFG) {
       if (_fw.lengthSq() < 1e-4) _fw.set(0, 1, 0).applyQuaternion(P.quat).setY(0);   // couché sur le dos/ventre
       if (_fw.lengthSq() < 1e-6) _fw.set(0, 0, 1);
       const upright = new THREE.Quaternion().setFromAxisAngle(_up, Math.atan2(_fw.x, _fw.z));
-      P.quat.slerp(upright, 1 - Math.exp(-C.RIGHTING * dt));
+      if (C.RIGHTING) P.quat.slerp(upright, 1 - Math.exp(-C.RIGHTING * dt));
+      if (C.LAY_FLAT) {
+        // bascule autour de son milieu pour se coucher (son axe Y devient horizontal)
+        const mid = P.balls[P.balls.length >> 1];
+        const center = P.ballWorld(mid, new THREE.Vector3());
+        const axis = _w.set(0, 1, 0).applyQuaternion(P.quat);
+        const flat = axis.clone().setY(0);
+        if (flat.lengthSq() < 1e-6) flat.set(1, 0, 0).applyQuaternion(P.quat).setY(0);
+        if (flat.lengthSq() < 1e-6) flat.set(1, 0, 0);
+        const lie = new THREE.Quaternion().setFromUnitVectors(axis, flat.normalize()).multiply(P.quat);
+        P.quat.slerp(lie, 1 - Math.exp(-C.LAY_FLAT * dt));
+        P.pos.copy(center).sub(_w.copy(mid.off).applyQuaternion(P.quat));
+      }
       resolve();
     }
     return P;

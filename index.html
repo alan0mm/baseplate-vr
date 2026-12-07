@@ -21,9 +21,9 @@
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createPhysics, CFG, createProp } from './physics.js?v=4';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=5';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=4'; // la carte et le mannequin
+import { LEVEL, DUMMY, solidOf } from './level.js?v=5'; // la carte et le mannequin
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -284,9 +284,23 @@ function updateAvatar() {
 }
 
 // ---------- Le mannequin : un gorille debout dans le lobby, qu'on attrape avec la gâchette ----------
+// On peut aussi lui prendre un bras : tire assez fort et il s'arrache (pas de sang, juste une boule
+// propre à l'épaule). Le bras arraché est un objet comme un autre : on le ramasse et on le lance.
 const dummy = createProp(solids, DUMMY.pos, DUMMY.yaw);
 const FOOT = 0.55 * AVATAR_SCALE;   // le bas du torse est 0,55 au-dessus de l'origine du modèle
+const ARM_LEN = ARM_CFG.BALLS[ARM_CFG.BALLS.length - 1][1];   // épaule → centre de la boule (m)
+const RIP_EXTRA = 0.15;             // le bras s'étire de ça avant de s'arracher (m)
 let dummyRoot = null;
+const dummyArms = {};               // G et D : os, longueurs, pose debout, encore attaché ou pas
+const things = [{ prop: dummy, root: null, drop: FOOT }];   // tout ce qu'on attrape et lance
+
+// les morceaux d'un os (sauf la boule d'épaule) dans un groupe qu'on peut étirer
+function dummyStretchGroup(bone) {
+  const g = new THREE.Group();
+  bone.children.filter(o => o.isMesh && !/Epaule/.test(o.name)).forEach(m => g.add(m));
+  bone.add(g);
+  return g;
+}
 
 // pose debout : les bras descendent, coudes vers l'extérieur, les mains-boules posées au sol devant lui
 function buildDummy(root) {
@@ -306,66 +320,206 @@ function buildDummy(root) {
     hand.children.filter(o => o.isMesh).forEach(m => { mat = mat || m.material; m.visible = false; });
     const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 16), mat || handMat);
     ball.position.set(0, R, 0);
+    ball.frustumCulled = false;
     hand.add(ball);
+    const a = {
+      side: s, sg: s === 'G' ? 1 : -1,                    // le côté gauche du modèle est vers +X
+      upper, fore, hand, ball, torso: upper.parent,
+      epaule: upper.children.find(o => /Epaule/.test(o.name)) || null,
+      lu: fore.position.length() * AVATAR_SCALE, lf: hand.position.length() * AVATAR_SCALE,
+      foreRest: fore.position.clone(), handRest: hand.position.clone(),
+      upperMesh: dummyStretchGroup(upper), foreMesh: dummyStretchGroup(fore),
+      attached: true, rest: null,
+    };
     // bras : épaule → coude → poignet (au-dessus de la boule posée au sol)
-    const sg = s === 'G' ? 1 : -1;                       // le côté gauche du modèle est vers +X
-    const lu = fore.position.length() * AVATAR_SCALE, lf = hand.position.length() * AVATAR_SCALE;
     const shoulder = upper.getWorldPosition(new THREE.Vector3());
-    const wrist = new THREE.Vector3(sg * 0.3, FOOT + 2 * HAND_RADIUS, 0.28);
+    const wrist = new THREE.Vector3(a.sg * 0.3, FOOT + 2 * HAND_RADIUS, 0.28);
     const d = wrist.clone().sub(shoulder);
-    const dist = Math.min(d.length(), lu + lf - 1e-3);
+    const dist = Math.min(d.length(), a.lu + a.lf - 1e-3);
     const dn = d.clone().normalize();
-    const cosA = THREE.MathUtils.clamp((lu * lu + dist * dist - lf * lf) / (2 * lu * dist), -1, 1);
-    const pole = new THREE.Vector3(sg * 0.8, 0, -0.6);
+    const cosA = THREE.MathUtils.clamp((a.lu * a.lu + dist * dist - a.lf * a.lf) / (2 * a.lu * dist), -1, 1);
+    const pole = new THREE.Vector3(a.sg * 0.8, 0, -0.6);
     pole.addScaledVector(dn, -pole.dot(dn)).normalize();
-    const elbow = shoulder.clone().addScaledVector(dn, cosA * lu).addScaledVector(pole, Math.sqrt(1 - cosA * cosA) * lu);
+    const elbow = shoulder.clone().addScaledVector(dn, cosA * a.lu).addScaledVector(pole, Math.sqrt(1 - cosA * cosA) * a.lu);
     aimBone(upper, elbow.clone().sub(shoulder));
     aimBone(fore, shoulder.clone().addScaledVector(dn, dist).sub(elbow));
     aimBone(hand, new THREE.Vector3(0, -1, 0));          // la boule pend sous le poignet
+    a.rest = [upper.quaternion.clone(), fore.quaternion.clone(), hand.quaternion.clone()];
+    dummyArms[s] = a;
   });
   scene.add(root);
   dummyRoot = root;
-}
-function placeDummy() {
-  if (!dummyRoot) return;
-  dummyRoot.quaternion.copy(dummy.quat);
-  dummyRoot.position.set(0, -FOOT, 0).applyQuaternion(dummy.quat).add(dummy.pos);
+  things[0].root = root;
 }
 
-// attraper : gâchette (select) avec la main-boule qui touche le mannequin
+// remet un bras encore attaché dans sa pose debout, sans étirement
+function restArm(a) {
+  a.upper.quaternion.copy(a.rest[0]); a.fore.quaternion.copy(a.rest[1]); a.hand.quaternion.copy(a.rest[2]);
+  a.upperMesh.scale.set(1, 1, 1); a.foreMesh.scale.set(1, 1, 1);
+  a.fore.position.copy(a.foreRest); a.hand.position.copy(a.handRest);
+  a.upper.updateWorldMatrix(true, true);
+}
+
+// tire le bras pour que sa boule aille vers target (monde) ; renvoie true s'il faut l'arracher
+function pullArm(a, target) {
+  restArm(a);
+  const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
+  const d = target.clone().sub(shoulder);
+  const L = d.length();
+  if (L > ARM_LEN + RIP_EXTRA) return true;
+  if (L < 1e-4) return false;
+  const dn = d.clone().divideScalar(L);
+  // la boule est au bout du bras, dans son prolongement ; le poignet est juste avant
+  let dist = L - HAND_RADIUS;
+  const k = Math.max(1, dist / (0.999 * (a.lu + a.lf)));   // tiré trop loin : le bras s'étire
+  a.upperMesh.scale.set(1, k, 1); a.foreMesh.scale.set(1, k, 1);
+  a.fore.position.copy(a.foreRest).multiplyScalar(k);
+  a.hand.position.copy(a.handRest).multiplyScalar(k);
+  const lu = a.lu * k, lf = a.lf * k;
+  dist = THREE.MathUtils.clamp(dist, 0.05, lu + lf - 1e-4);
+  const cosA = THREE.MathUtils.clamp((lu * lu + dist * dist - lf * lf) / (2 * lu * dist), -1, 1);
+  const pole = new THREE.Vector3(a.sg * 0.8, 0, -0.6).applyQuaternion(dummy.quat);   // coude vers l'extérieur
+  pole.addScaledVector(dn, -pole.dot(dn));
+  if (pole.lengthSq() < 1e-6) pole.set(0, -1, 0).addScaledVector(dn, -dn.y);
+  if (pole.lengthSq() < 1e-6) pole.set(1, 0, 0);
+  pole.normalize();
+  const elbow = shoulder.clone().addScaledVector(dn, cosA * lu).addScaledVector(pole, Math.sqrt(1 - cosA * cosA) * lu);
+  aimBone(a.upper, elbow.clone().sub(shoulder));
+  aimBone(a.fore, shoulder.clone().addScaledVector(dn, dist).sub(elbow));
+  aimBone(a.hand, dn);
+  return false;
+}
+
+// petit « pop » (pas de sang) + vibration de la manette
+let audioCtx = null;
+const inputSources = [null, null];
+function popFeedback(i) {
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.setValueAtTime(520, t); o.frequency.exponentialRampToValueAtTime(90, t + 0.12);
+    g.gain.setValueAtTime(0.4, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.16);
+  } catch (e) { /* pas de son, tant pis */ }
+  try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.8, 90); } catch (e) { /* pas de vibration */ }
+}
+
+// arrache le bras : la boule d'épaule reste sur le torse, le bras devient un objet tout droit
+function ripArm(a, target) {
+  restArm(a);
+  const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
+  const dn = target.clone().sub(shoulder).normalize();
+  a.attached = false;
+  if (a.epaule) a.torso.attach(a.epaule);                // l'épaule ne part pas avec le bras
+  const prop = createProp(solids, [0, 0, 0], 0, ARM_CFG);
+  prop.quat.setFromUnitVectors(Y_AXIS, dn);
+  prop.pos.copy(target).addScaledVector(dn, -ARM_LEN);
+  const root = new THREE.Group();
+  root.scale.setScalar(AVATAR_SCALE);
+  root.add(a.upper);
+  a.upper.position.set(0, 0, 0);
+  a.upper.quaternion.identity(); a.fore.quaternion.identity(); a.hand.quaternion.identity();  // bras tendu le long de +Y
+  scene.add(root);
+  const e = { prop, root, drop: 0, arm: a };
+  things.push(e);
+  placeThing(e);
+  return e;
+}
+
+function placeThing(e) {
+  if (!e.root) return;
+  e.root.quaternion.copy(e.prop.quat);
+  e.root.position.set(0, -e.drop, 0).applyQuaternion(e.prop.quat).add(e.prop.pos);
+  e.root.updateMatrixWorld(true);
+}
+
+// distance de la main à un bras encore attaché (épaule → coude → poignet → boule)
+const _seg = new THREE.Line3(), _cp = new THREE.Vector3();
+function armDistance(a, p) {
+  const pts = [a.upper, a.fore, a.hand].map(b => b.getWorldPosition(new THREE.Vector3()));
+  let best = a.ball.getWorldPosition(new THREE.Vector3()).distanceTo(p) - HAND_RADIUS;
+  for (let k = 0; k < 2; k++) {
+    _seg.set(pts[k], pts[k + 1]).closestPointToPoint(p, true, _cp);
+    best = Math.min(best, _cp.distanceTo(p) - 0.07);     // le bras fait ~7 cm d'épaisseur
+  }
+  return best;
+}
+
+// attraper : gâchette (select) avec la main-boule qui touche quelque chose
 const GRAB_REACH = 0.12;               // marge en plus du rayon de la main
-let holder = -1;                       // quelle main le tient (-1 = personne)
-const grabPos = new THREE.Vector3(), grabQ = new THREE.Quaternion();
-const trail = [];                      // ses dernières positions, pour la vitesse au lâcher
-function tryGrab(i) {
+const held = [null, null];             // ce que tient chaque main
+function grabThing(i, e) {
   const hp = handMeshes[i].position;
-  if (dummy.distanceTo(hp) > HAND_RADIUS + GRAB_REACH) return false;
   const inv = grips[i].getWorldQuaternion(new THREE.Quaternion()).invert();
-  grabPos.copy(dummy.pos).sub(hp).applyQuaternion(inv);    // où il est, vu depuis la main
-  grabQ.copy(inv).multiply(dummy.quat);
-  holder = i; dummy.held = true; trail.length = 0;
+  held[i] = {
+    type: 'prop', e, trail: [],
+    pos: e.prop.pos.clone().sub(hp).applyQuaternion(inv),   // où il est, vu depuis la main
+    q: inv.clone().multiply(e.prop.quat),
+  };
+  e.prop.held = true;
+}
+function tryGrab(i) {
+  if (held[i]) releaseGrab(i);
+  const hp = handMeshes[i].position;
+  let best = null, bestD = HAND_RADIUS + GRAB_REACH;
+  for (const e of things) { const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
+  if (dummyRoot) {
+    dummyRoot.updateMatrixWorld(true);
+    for (const a of Object.values(dummyArms)) {
+      if (!a.attached) continue;
+      const d = armDistance(a, hp);
+      if (d <= bestD) { best = { a }; bestD = d; }
+    }
+  }
+  if (!best) return false;
+  // si l'autre main tenait la même chose, elle la passe à celle-ci
+  const j = 1 - i, o = held[j];
+  if (o && ((best.e && o.e === best.e) || (best.a && o.a === best.a))) held[j] = null;
+  if (best.e) grabThing(i, best.e);
+  else held[i] = { type: 'arm', a: best.a, off: best.a.ball.getWorldPosition(new THREE.Vector3()).sub(hp) };
   return true;
 }
 function releaseGrab(i) {
-  if (holder !== i) return;
-  holder = -1;
+  const h = held[i];
+  if (!h) return;
+  held[i] = null;
+  if (h.type === 'arm') { if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
-  if (trail.length >= 2) {
-    const a = trail[0], b = trail[trail.length - 1];
+  if (h.trail.length >= 2) {
+    const a = h.trail[0], b = h.trail[h.trail.length - 1];
     if (b.t > a.t) v.subVectors(b.p, a.p).divideScalar(b.t - a.t);
   }
-  dummy.release(v);                    // lancé avec la vitesse de la main
+  h.e.prop.release(v);                 // lancé avec la vitesse de la main
 }
+// les objets tenus suivent la main (avant la physique)
 function updateHeld(now) {
-  if (holder < 0) return;
-  const q = grips[holder].getWorldQuaternion(new THREE.Quaternion());
-  dummy.quat.copy(q).multiply(grabQ);
-  dummy.pos.copy(grabPos).applyQuaternion(q).add(handMeshes[holder].position);
-  trail.push({ t: now, p: dummy.pos.clone() });
-  while (trail.length > 2 && now - trail[0].t > 0.1) trail.shift();   // les 0,1 dernières secondes
+  held.forEach((h, i) => {
+    if (!h || h.type !== 'prop') return;
+    const q = grips[i].getWorldQuaternion(new THREE.Quaternion());
+    h.e.prop.quat.copy(q).multiply(h.q);
+    h.e.prop.pos.copy(h.pos).applyQuaternion(q).add(handMeshes[i].position);
+    h.trail.push({ t: now, p: h.e.prop.pos.clone() });
+    while (h.trail.length > 2 && now - h.trail[0].t > 0.1) h.trail.shift();   // les 0,1 dernières secondes
+  });
+}
+// les bras tirés suivent la main (après avoir placé le mannequin) ; trop loin → arrachés
+function updatePulls(now) {
+  held.forEach((h, i) => {
+    if (!h || h.type !== 'arm') return;
+    if (!h.a.attached) { held[i] = null; return; }
+    const target = handMeshes[i].position.clone().add(h.off);
+    if (pullArm(h.a, target)) {
+      const e = ripArm(h.a, target);
+      grabThing(i, e);                 // il reste dans la main
+      held[i].trail.push({ t: now, p: e.prop.pos.clone() });
+      popFeedback(i);
+    }
+  });
 }
 [0, 1].forEach(i => {
   const c = renderer.xr.getController(i);
+  c.addEventListener('connected', e => { inputSources[i] = e.data; });
+  c.addEventListener('disconnected', () => { inputSources[i] = null; });
   c.addEventListener('selectstart', () => tryGrab(i));
   c.addEventListener('selectend', () => releaseGrab(i));
 });
@@ -373,7 +527,7 @@ function updateHeld(now) {
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
 const DEMO = new URLSearchParams(location.search).has('demo');
-if (DEMO) window.dbg = { THREE, scene, camera, grips, rig, handMeshes, dummy, get avatar() { return avatar; }, get holder() { return holder; } };
+if (DEMO) window.dbg = { THREE, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, get avatar() { return avatar; } };
 const demoCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 100);
 const _e = new THREE.Euler();
 function demoPose(t) {
@@ -386,6 +540,7 @@ function demoPose(t) {
   demoCam.position.set(rig.position.x + 2.2 * Math.sin(view), rig.position.y + 1.5, rig.position.z - 0.3 + 2.2 * Math.cos(view));
   demoCam.lookAt(rig.position.x, rig.position.y + 1.25, rig.position.z - 0.3);
   if (GRAB_DEMO) grabDemoPose(t);
+  if (RIP_DEMO) ripDemoPose(t);
   grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const cam = new URLSearchParams(location.search).get('cam');   // ?cam=x,y,z,visée x,y,z
   if (cam) { const c = cam.split(',').map(Number); demoCam.position.set(c[0], c[1], c[2]); demoCam.lookAt(c[3], c[4], c[5]); }
@@ -409,6 +564,38 @@ function grabDemoEvents(t) {
   if (grabState === 1 && t >= 1.6) { releaseGrab(1); console.log('démo : lâché, vitesse', dummy.vel.toArray()); grabState = 2; }
 }
 
+// ?demo&rip : la main droite attrape la main du mannequin, tire jusqu'à arracher le bras, puis le lance
+const RIP_DEMO = DEMO && new URLSearchParams(location.search).has('rip');
+const DET = GRAB_DEMO || RIP_DEMO;     // démo à pas fixes
+let ripPlan = null, ripState = 0;
+if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
+function ripDemoPose(t) {
+  if (!ripPlan) {
+    placeThing(things[0]);             // le mannequin à sa vraie place avant de viser sa main
+    // le bras le plus proche du joueur
+    const pick = Object.values(dummyArms).map(a => ({ a, p: a.ball.getWorldPosition(new THREE.Vector3()) }))
+      .sort((x, y) => x.p.distanceTo(rig.position) - y.p.distanceTo(rig.position))[0];
+    const toPlayer = rig.position.clone().sub(dummy.pos).setY(0).normalize();
+    const side = new THREE.Vector3().crossVectors(toPlayer, Y_AXIS);     // vers où on lance
+    const start = pick.p.clone().add(new THREE.Vector3(0, 0.12, 0));
+    const pull = start.clone().addScaledVector(toPlayer, 0.7).add(new THREE.Vector3(0, 0.6, 0));
+    ripPlan = { side: pick.a.side, from: rig.position.clone().add(new THREE.Vector3(0.3, 1.2, -0.4)), start, pull,
+      throwTo: pull.clone().addScaledVector(side, 0.8).add(new THREE.Vector3(0, 0.4, 0)) };
+  }
+  const P = ripPlan, sm = k => k * k * (3 - 2 * k), c = (a, b) => THREE.MathUtils.clamp((t - a) / (b - a), 0, 1);
+  let target;
+  if (t < 0.6) target = P.from.clone().lerp(P.start, sm(c(0, 0.6)));
+  else if (t < 1.4) target = P.start.clone().lerp(P.pull, sm(c(0.6, 1.4)));
+  else target = P.pull.clone().lerp(P.throwTo, c(1.4, 1.9));   // élan régulier jusqu'au lâcher
+  grips[1].position.copy(target).sub(rig.position);
+  grips[1].quaternion.identity();
+}
+function ripDemoEvents(t) {
+  if (ripState === 0 && t >= 0.6) { console.log('démo : attrape le bras', ripPlan.side, '=', tryGrab(1), held[1]?.type); ripState = 1; }
+  if (ripState === 1 && !dummyArms[ripPlan.side].attached) { console.log('démo : bras arraché à t =', t.toFixed(3)); ripState = 2; }
+  if (ripState >= 1 && ripState < 3 && t >= 1.9) { releaseGrab(1); console.log('démo : lâché, vitesse', things[things.length - 1].prop.vel.toArray()); ripState = 3; }
+}
+
 // ---------- Boucle de jeu ----------
 const clock = new THREE.Clock();
 const handLocals = [new THREE.Vector3(), new THREE.Vector3()];
@@ -419,18 +606,24 @@ renderer.setAnimationLoop(() => {
   const demo = DEMO && !renderer.xr.isPresenting;
   let frozen = false;
   if (demo) {
-    if (GRAB_DEMO) { if (demoT < GRAB_STOP) demoT += 1 / 60; else frozen = true; }   // pas fixes : captures reproductibles
+    if (DET) {                         // pas fixes : captures reproductibles (on attend que le modèle soit chargé)
+      if (!dummyRoot) frozen = true;
+      else if (demoT < GRAB_STOP) demoT += 1 / 60; else frozen = true;
+    }
     else demoT += new URLSearchParams(location.search).has('freeze') ? 0 : dt;
-    demoPose(demoT);
+    if (!(DET && !dummyRoot)) demoPose(demoT);
   }
   handLocal(0, handLocals[0]); handLocal(1, handLocals[1]);
   const S = phys.step(dt, camera.position, handLocals);
   rig.position.copy(S.rig);
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
   if (demo && GRAB_DEMO && !frozen) grabDemoEvents(demoT);
-  updateHeld(demo && GRAB_DEMO ? demoT : clock.elapsedTime);
-  if (!frozen) dummy.step(GRAB_DEMO ? 1 / 60 : dt);
-  placeDummy();
+  if (demo && RIP_DEMO && !frozen && dummyRoot) ripDemoEvents(demoT);
+  const now = demo && DET ? demoT : clock.elapsedTime;
+  updateHeld(now);
+  if (!frozen) things.forEach(e => e.prop.step(DET ? 1 / 60 : dt));
+  things.forEach(placeThing);
+  updatePulls(now);
   updateAvatar();
   const fp = demo && new URLSearchParams(location.search).has('fp');   // ?demo&fp : vue à la 1re personne
   if (fp) camera.rotation.x = -0.45;

@@ -5,8 +5,8 @@
 </head><body><h3>Tests physique : ancienne vs nouvelle (joueur) + mannequin</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY, createProp } from './physics.js?v=4';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=4';
+import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=5';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=5';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);
@@ -238,6 +238,39 @@ test('Mannequin : jamais enfoncé dans un bloc (pire cas, mm)', '< 5', () => {
   propSim(M => { M.pos.set(0, 1, -5); M.release(V(0, 2, -15)); }, 2, 1 / 30, check);
   propSim(M => { M.pos.set(20, 6, 20); M.quat.copy(Q(1, 0, 0, 2)); }, 3, 1 / 72, check);
   propSim(M => { M.pos.set(3.5, 3, -4); M.release(V(1, 0, 1)); }, 3, 1 / 72, check);
+  return worst * 1000;
+}, v => v < 5);
+// ---------- Le bras arraché ----------
+function armSim(setup, time = 3, dt = 1 / 72, probe) {
+  const M = createProp(solids, [20, 0, 20], 0, ARM_CFG);
+  setup(M);
+  for (let t = 0; t < time; t += dt) { M.step(dt); probe && probe(t, M); }
+  return M;
+}
+const armLow = M => Math.min(...M.balls.map(b => M.ballWorld(b).y - b.r));   // bas du bras (m)
+test('Bras arraché lâché de 2 m en biais : couché au sol (cm)', '0 ± 1', () => {
+  const M = armSim(M => { M.pos.set(20, 2, 20); M.quat.copy(Q(1, 0, 0.4, 1.1)); });
+  return armLow(M) * 100;
+}, v => Math.abs(v) < 1);
+test('Bras arraché : finit à plat, il ne se redresse pas (degrés de l’horizontale)', '< 5', () => {
+  const M = armSim(M => { M.pos.set(20, 1.5, 20); M.quat.copy(Q(1, 0, 0, 0.6)); M.release(V(2, 1, 0)); }, 4);
+  return Math.abs(90 - THREE.MathUtils.radToDeg(M.tilt()));
+}, v => v < 5);
+test('Bras arraché lancé : s’arrête (vitesse finale, m/s)', '0', () => {
+  const M = armSim(M => { M.pos.set(20, 1.5, 20); M.quat.copy(Q(0, 0, 1, 1.4)); M.release(V(5, 4, 1)); }, 5);
+  return M.vel.length();
+}, v => v < 0.01);
+test('Bras arraché lancé à 15 m/s dans le grand mur : traverse ?', 'non', () => {
+  let through = false;
+  armSim(M => { M.pos.set(0, 1, -5); M.quat.copy(Q(1, 0, 0, -1.5)); M.release(V(0, 2, -15)); }, 2, 1 / 30, (t, M) => { if (M.pos.z < -7.8) through = true; });
+  return through ? 'OUI' : 'non';
+}, v => v === 'non');
+test('Bras arraché : jamais enfoncé dans un bloc (pire cas, mm)', '< 5', () => {
+  let worst = 0;
+  const check = (t, M) => { for (const b of M.balls) { const h = M.deepest(M.ballWorld(b), b.r); if (h) worst = Math.max(worst, h.depth); } };
+  armSim(M => { M.pos.set(0, 1, -5); M.quat.copy(Q(1, 0, 0, -1.5)); M.release(V(0, 2, -15)); }, 2, 1 / 30, check);
+  armSim(M => { M.pos.set(20, 6, 20); M.quat.copy(Q(1, 0, 1, 2)); }, 3, 1 / 72, check);
+  armSim(M => { M.pos.set(3.5, 3, -4); M.release(V(1, 0, 1)); }, 3, 1 / 72, check);
   return worst * 1000;
 }, v => v < 5);
 test('Zone de test (20, 20) toujours dégagée', 'oui', cfg => {
