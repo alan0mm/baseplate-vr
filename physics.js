@@ -1,0 +1,323 @@
+// Physique de Baseplate VR, séparée du rendu pour pouvoir la tester (voir test.html).
+// Tout se passe dans l'espace du monde ; le joueur = rig (position) + tête et mains locales.
+import * as THREE from 'three';
+
+// ---------- Réglages du mouvement ----------
+export const CFG = {
+  GRAVITY: 9.8,         // m/s²
+  HAND_RADIUS: 0.10,    // taille des mains (m)
+  HEAD_RADIUS: 0.13,    // la tête est une boule qui ne traverse rien
+  BODY_RADIUS: 0.18,    // le torse, sous la tête
+  BODY_DROP: 0.35,      // distance tête → centre du torse
+  JUMP_MULT: 1.25,      // force du lancer quand on lâche
+  MAX_SPEED: 8.0,       // vitesse max après un lancer (m/s)
+  MAX_FALL: 25.0,       // vitesse de chute max (m/s)
+  AIR_DRAG: 0.15,       // frein en l'air
+  GROUND_DRAG: 6.0,     // frein quand le corps glisse au sol
+  BOUNCE: 0.15,         // rebond du corps sur les murs ; jamais sur le sol
+  HISTORY: 6,           // images utilisées pour calculer l'élan
+  FLOOR_MIN_UP: 0.6,    // une surface « porte » si elle est tournée vers le haut
+  CEILING_MAX: 0.3,     // tournée vers le bas au-delà de ça = plafond (aucune prise)
+  WALL_GRIP_TIME: 1.0,  // prise totale aux murs (s) avant de devoir retoucher le sol
+  WALL_STEP: 0.1,       // le compteur de mur avance par pas de 0,1 s
+  WALL_JUMP_COST: 0.05, // chaque saut de mur enlève 0,05 s
+  SLIDE_TIME: 0.2,      // la glisse dure 0,2 s…
+  SLIDE_DECAY: 1.0,     // …pendant laquelle elle ralentit à peine
+  STOP_DECAY: 20.0,     // puis la friction revient très vite
+  SLIDE_MIN_SPEED: 12.0,// bras plus rapide que ça en touchant le sol → on glisse
+  LIFT_SPEED: 0.2,      // main qui remonte plus vite que ça → elle lâche le sol
+  MAX_STEP: 0.06,       // le corps n'avance jamais de plus que ça d'un coup (anti-traversée)
+  LEDGE_RELEASE: true,  // une main qui glisse au-delà du bord lâche
+  CLIP_DRIVEN: true,    // l'élan ne pousse pas dans les obstacles
+};
+// l'ancienne physique (avant les tests), pour comparer
+export const LEGACY = { ...CFG, MAX_STEP: 1e9, MAX_FALL: 1e9, LEDGE_RELEASE: false, CLIP_DRIVEN: false };
+
+// ---------- Collision boule ↔ boîte ----------
+const _q = new THREE.Vector3(), _d = new THREE.Vector3();
+export function sphereBox(p, r, b) {
+  _q.set(
+    THREE.MathUtils.clamp(p.x, b.min.x, b.max.x),
+    THREE.MathUtils.clamp(p.y, b.min.y, b.max.y),
+    THREE.MathUtils.clamp(p.z, b.min.z, b.max.z)
+  );
+  _d.subVectors(p, _q);
+  const dist = _d.length();
+  if (dist > 0) {
+    if (dist >= r) return null;
+    return { depth: r - dist, normal: _d.clone().divideScalar(dist), point: _q.clone() };
+  }
+  // centre à l'intérieur : on sort par la face la plus proche
+  const faces = [
+    [p.x - b.min.x, new THREE.Vector3(-1, 0, 0)], [b.max.x - p.x, new THREE.Vector3(1, 0, 0)],
+    [p.y - b.min.y, new THREE.Vector3(0, -1, 0)], [b.max.y - p.y, new THREE.Vector3(0, 1, 0)],
+    [p.z - b.min.z, new THREE.Vector3(0, 0, -1)], [b.max.z - p.z, new THREE.Vector3(0, 0, 1)]
+  ].sort((a, c) => a[0] - c[0]);
+  const [gap, n] = faces[0];
+  return { depth: gap + r, normal: n, point: p.clone().addScaledVector(n, gap) };
+}
+
+export function createPhysics(solids, cfg = CFG) {
+  const C = cfg;
+  const deepest = (p, r) => {
+    let best = null;
+    for (const b of solids) {
+      const hit = sphereBox(p, r, b);
+      if (hit && (!best || hit.depth > best.depth)) best = hit;
+    }
+    return best;
+  };
+
+  const S = {
+    rig: new THREE.Vector3(),
+    velocity: new THREE.Vector3(),
+    history: [],
+    slideLeft: 0,
+    wallCounter: 0, wallTick: 0, wallJumps: 0,
+    grounded: false,
+    hands: [0, 1].map(() => ({
+      anchored: false, kind: null, touching: false, vel: new THREE.Vector3(),
+      anchor: new THREE.Vector3(), normal: new THREE.Vector3(), display: new THREE.Vector3(),
+      world: new THREE.Vector3(), prev: new THREE.Vector3(), prevLocal: new THREE.Vector3(), hasPrev: false
+    })),
+    deepest,
+  };
+  const head = new THREE.Vector3(), torso = new THREE.Vector3(), tmp = new THREE.Vector3();
+  const wallLimit = () => Math.max(0, C.WALL_GRIP_TIME - S.wallJumps * C.WALL_JUMP_COST);
+  const resetWall = () => { S.wallCounter = 0; S.wallTick = 0; S.wallJumps = 0; };
+  const floorFriction = dt => {
+    if (S.slideLeft > 0) { S.slideLeft -= dt; return Math.exp(-C.SLIDE_DECAY * dt); }
+    return Math.exp(-C.STOP_DECAY * dt);
+  };
+
+  // pousse le corps (tête + torse) hors des blocs ; renvoie les normales touchées
+  function resolveBody(headLocal) {
+    const normals = [];
+    for (let pass = 0; pass < 8; pass++) {
+      let moved = false;
+      head.copy(headLocal).add(S.rig);
+      torso.copy(head); torso.y -= C.BODY_DROP;
+      for (const [p, r] of [[head, C.HEAD_RADIUS], [torso, C.BODY_RADIUS]]) {
+        const hit = deepest(p, r);
+        if (!hit || hit.depth < 1e-5) continue;
+        S.rig.addScaledVector(hit.normal, hit.depth);
+        const into = S.velocity.dot(hit.normal);
+        const isFloor = hit.normal.y >= C.FLOOR_MIN_UP;
+        const bounce = isFloor ? 0 : C.BOUNCE;
+        if (into < 0) S.velocity.addScaledVector(hit.normal, -into * (1 + bounce));
+        normals.push(hit.normal);
+        moved = true;
+        break; // recalculer après chaque correction
+      }
+      if (!moved) break;
+    }
+    return normals;
+  }
+
+  // déplace le corps de `delta` par petits pas, en résolvant les collisions à chaque pas
+  function moveBody(delta, headLocal, normals) {
+    const n = Math.max(1, Math.ceil(delta.length() / C.MAX_STEP));
+    tmp.copy(delta).divideScalar(n);
+    const stepV = tmp.clone();
+    for (let i = 0; i < n; i++) {
+      S.rig.add(stepV);
+      for (const nn of resolveBody(headLocal)) normals.push(nn);
+    }
+  }
+
+  function respawn() {
+    S.rig.set(0, 0, 0);
+    S.velocity.set(0, 0, 0);
+    S.history.length = 0;
+    S.hands.forEach(h => { h.anchored = false; h.hasPrev = false; });
+    resetWall();
+  }
+
+  // dt en secondes ; headLocal = tête dans le rig ; handLocals = [main gauche, main droite] dans le rig
+  function step(dt, headLocal, handLocals) {
+    dt = Math.min(dt, 1 / 30);
+    const hands = S.hands;
+    head.copy(headLocal).add(S.rig);
+    const surfaceKind = (n, p) => {
+      if (n.y >= C.FLOOR_MIN_UP) return p.y < head.y - 0.2 ? 'floor' : null;
+      if (n.y > -C.CEILING_MAX) return 'wall';
+      return null;
+    };
+    // une prise au sol tient seulement s'il y a encore du sol sous la main
+    const supported = h => {
+      tmp.copy(h.anchor).addScaledVector(h.normal, -C.HAND_RADIUS * 0.5);
+      return !!deepest(tmp, C.HAND_RADIUS * 0.6);
+    };
+
+    hands.forEach(h => {
+      if (h.anchored && h.kind === 'floor' && surfaceKind(h.normal, h.anchor) !== 'floor') h.anchored = false;
+    });
+
+    if (hands.some(h => h.anchored && h.kind === 'wall')) {
+      S.wallTick += dt;
+      while (S.wallTick >= C.WALL_STEP) { S.wallTick -= C.WALL_STEP; S.wallCounter += C.WALL_STEP; }
+      if (S.wallCounter >= wallLimit() - 1e-6) {
+        hands.forEach(h => { if (h.anchored && h.kind === 'wall') h.anchored = false; });
+      }
+    }
+
+    // 1. D'ABORD les mains
+    const push = new THREE.Vector3();
+    let pushCount = 0;
+    const driven = new THREE.Vector3();
+    let drivenCount = 0;
+    let floorTouch = false;
+
+    hands.forEach((h, i) => {
+      const local = handLocals[i];
+      h.world.copy(local).add(S.rig);
+      if (h.hasPrev) h.vel.lerp(tmp.copy(local).sub(h.prevLocal).divideScalar(dt), 0.5);
+      const handVel = h.vel;
+      const lifting = handVel.y > C.LIFT_SPEED;
+      const wasTouching = h.touching;
+      h.touching = false;
+
+      if (h.anchored) {
+        tmp.subVectors(h.world, h.anchor);
+        if (tmp.dot(h.normal) > 0.01 || (h.kind === 'floor' && lifting)) {
+          h.anchored = false;
+          if (h.kind === 'wall') S.wallJumps++;
+        } else {
+          push.add(tmp.clone().negate());
+          driven.sub(tmp);
+          drivenCount++;
+          pushCount++;
+          h.touching = true;
+        }
+      }
+
+      if (!h.anchored) {
+        let hit = deepest(h.world, C.HAND_RADIUS);
+        if (!hit && h.hasPrev) {
+          const steps = Math.ceil(h.prev.distanceTo(h.world) / C.HAND_RADIUS);
+          for (let s = 1; s < steps && !hit; s++) {
+            tmp.lerpVectors(h.prev, h.world, s / steps);
+            hit = deepest(tmp, C.HAND_RADIUS);
+          }
+        }
+        if (hit) {
+          h.touching = true;
+          h.normal.copy(hit.normal);
+          const surface = hit.point.clone().addScaledVector(hit.normal, C.HAND_RADIUS);
+          const kind = surfaceKind(h.normal, surface);
+          if (kind === 'floor') { resetWall(); floorTouch = true; }
+
+          const along = handVel.clone().addScaledVector(h.normal, -handVel.dot(h.normal));
+          const fast = along.length() > C.SLIDE_MIN_SPEED;
+          const gripFloor = kind === 'floor' && !fast && !lifting;
+          const gripWall = kind === 'wall' && S.wallCounter < wallLimit() - 1e-6;
+
+          if (gripFloor || gripWall) {
+            h.anchored = true;
+            h.kind = kind;
+            h.anchor.copy(surface);
+            push.add(tmp.subVectors(surface, h.world));
+            if (kind === 'wall') S.velocity.set(0, 0, 0);
+            else if (!wasTouching) { S.velocity.set(0, 0, 0); S.slideLeft = 0; }
+          } else {
+            if (kind === 'floor' && fast && !wasTouching) {
+              S.velocity.x = -along.x; S.velocity.z = -along.z;
+              S.slideLeft = C.SLIDE_TIME;
+            }
+            const depth = tmp.subVectors(surface, h.world).dot(h.normal);
+            if (depth > 0) push.addScaledVector(h.normal, depth);
+            const into = S.velocity.dot(h.normal);
+            if (into < 0) S.velocity.addScaledVector(h.normal, -into);
+          }
+          pushCount++;
+        }
+      }
+    });
+
+    const normals = [];
+    if (pushCount > 0) {
+      push.divideScalar(pushCount);
+      driven.divideScalar(pushCount);
+      moveBody(push, headLocal, normals);
+    }
+
+    // 2. ENSUITE la vitesse du joueur
+    const anyGrip = hands.some(h => h.anchored);
+    const onWall = hands.some(h => h.anchored && h.kind === 'wall');
+    if (!anyGrip) {
+      S.velocity.y = Math.max(S.velocity.y - C.GRAVITY * dt, -C.MAX_FALL);
+      const drag = Math.max(0, 1 - C.AIR_DRAG * dt);
+      S.velocity.x *= drag; S.velocity.z *= drag;
+      moveBody(S.velocity.clone().multiplyScalar(dt), headLocal, normals);
+    } else if (onWall) {
+      S.velocity.set(0, 0, 0);
+    } else {
+      S.velocity.multiplyScalar(floorFriction(dt));
+      if (S.velocity.lengthSq() < 0.0004) S.velocity.set(0, 0, 0);
+      const slide = S.velocity.clone().multiplyScalar(dt);
+      const from = S.rig.clone();
+      moveBody(slide, headLocal, normals);
+      const moved = S.rig.clone().sub(from);
+      hands.forEach(h => {
+        if (!h.anchored) return;
+        h.anchor.add(moved);                       // la main glisse avec le corps…
+        if (C.LEDGE_RELEASE && h.kind === 'floor' && !supported(h)) h.anchored = false; // …mais lâche au bord du vide
+      });
+    }
+
+    if (floorTouch && !anyGrip) {
+      const f = floorFriction(dt);
+      S.velocity.x *= f; S.velocity.z *= f;
+    }
+
+    for (const nn of resolveBody(headLocal)) normals.push(nn);
+    S.grounded = normals.some(n => n.y >= C.FLOOR_MIN_UP);
+    if (S.grounded) resetWall();
+    if (S.grounded && !anyGrip) {
+      const f = Math.max(0, 1 - C.GROUND_DRAG * dt);
+      S.velocity.x *= f; S.velocity.z *= f;
+    }
+
+    // l'élan ne garde pas la part du geste qui rentrait dans un obstacle
+    if (C.CLIP_DRIVEN) for (const n of normals) {
+      const into = driven.dot(n);
+      if (into < 0) driven.addScaledVector(n, -into);
+    }
+
+    // 3. Élan : on pousse, on lâche, on est lancé.
+    if (drivenCount > 0) {
+      S.history.push(driven.divideScalar(dt));
+      if (S.history.length > C.HISTORY) S.history.shift();
+    } else if (S.history.length) {
+      const launch = new THREE.Vector3();
+      S.history.forEach(v => launch.add(v));
+      launch.divideScalar(S.history.length).multiplyScalar(C.JUMP_MULT);
+      launch.add(S.velocity);
+      if (launch.length() > C.MAX_SPEED) launch.setLength(C.MAX_SPEED);
+      S.velocity.copy(launch);
+      S.history.length = 0;
+    }
+
+    // 4. Position affichée des mains (jamais dans un bloc)
+    hands.forEach((h, i) => {
+      if (h.anchored) {
+        h.display.copy(h.anchor);
+      } else {
+        h.display.copy(handLocals[i]).add(S.rig);
+        for (let k = 0; k < 3; k++) {
+          const hit = deepest(h.display, C.HAND_RADIUS);
+          if (!hit) break;
+          h.display.addScaledVector(hit.normal, hit.depth);
+        }
+      }
+      h.prevLocal.copy(handLocals[i]);
+      h.prev.copy(h.prevLocal).add(S.rig);
+      h.hasPrev = true;
+    });
+
+    if (S.rig.y < -25) respawn();
+    return S;
+  }
+
+  return { S, step, respawn, deepest };
+}

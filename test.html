@@ -1,0 +1,238 @@
+﻿<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Tests physique</title>
+<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }</script>
+<style>body{font:14px monospace;background:#111;color:#ddd;padding:12px} .ok{color:#6d6} .ko{color:#f66} td{padding:2px 10px}</style>
+</head><body><h3>Tests physique : ancienne vs nouvelle</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
+<script type="module">
+import * as THREE from 'three';
+import { createPhysics, CFG, LEGACY } from './physics.js';
+import { LEVEL, solidOf } from './level.js';
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
+const HEAD = V(0, 1.6, 0);
+const REST = [V(-0.25, 1.2, -0.3), V(0.25, 1.2, -0.3)];
+
+const maxPen = new Map();
+// lance une simulation : setup(P) prépare, input(t, P) → { head, hands } ; probe(t, P) mesure
+function sim(cfg, { dt = 1 / 72, time = 3, setup, input, probe }) {
+  const P = createPhysics(solids, cfg);
+  setup && setup(P);
+  const n = Math.round(time / dt);
+  for (let k = 0; k < n; k++) {
+    const t = k * dt;
+    const inp = input ? input(t, P) : {};
+    P.step(dt, inp.head || HEAD, inp.hands || REST);
+    // le corps ne doit jamais rester enfoncé dans un bloc
+    const h = (inp.head || HEAD).clone().add(P.S.rig), tor = h.clone(); tor.y -= cfg.BODY_DROP;
+    const d1 = P.deepest(h, cfg.HEAD_RADIUS), d2 = P.deepest(tor, cfg.BODY_RADIUS);
+    const pen = Math.max(d1 ? d1.depth : 0, d2 ? d2.depth : 0);
+    if (P.S.rig.y > -20) maxPen.set(cfg, Math.max(maxPen.get(cfg) || 0, pen));
+    probe && probe(t, P);
+  }
+  return P;
+}
+// fait se poser le joueur au sol en (x, z)
+function settled(P, x, y, z) { P.S.rig.set(x, y, z); for (let i = 0; i < 400; i++) P.step(1 / 72, HEAD, REST); P.base = P.S.rig.y; }
+
+const tests = [];
+const test = (name, expect, fn, pass) => tests.push({ name, expect, fn, pass });
+
+test('Debout immobile : tremblement (mm)', '< 1', cfg => {
+  let lo = 1e9, hi = -1e9;
+  sim(cfg, { time: 3, setup: P => settled(P, 20, 0, 20), probe: (t, P) => { lo = Math.min(lo, P.S.rig.y); hi = Math.max(hi, P.S.rig.y); } });
+  return (hi - lo) * 1000;
+}, v => v < 1);
+
+test('Chute de 6 m sur le corps : rebond (cm)', '< 1', cfg => {
+  let landed = false, minY = 1e9, maxAfter = -1e9;
+  sim(cfg, { time: 3, setup: P => P.S.rig.set(20, 6, 20), probe: (t, P) => {
+    if (P.S.grounded) landed = true;
+    if (landed) { minY = Math.min(minY, P.S.rig.y); maxAfter = Math.max(maxAfter, P.S.rig.y - minY); }
+  } });
+  return maxAfter * 100;
+}, v => v < 1);
+
+test('Chute de 3 m sur les mains : rebond (cm)', '< 2', cfg => {
+  const low = [V(-0.25, 0.4, -0.3), V(0.25, 0.4, -0.3)];
+  let touched = false, minY = 1e9, up = 0;
+  sim(cfg, { time: 3, setup: P => P.S.rig.set(20, 3, 20), input: () => ({ hands: low }), probe: (t, P) => {
+    if (P.S.hands.some(h => h.touching)) touched = true;
+    if (touched) { minY = Math.min(minY, P.S.rig.y); up = Math.max(up, P.S.rig.y - minY); }
+  } });
+  return up * 100;
+}, v => v < 2);
+
+test('Chute de 15 m sur la plateforme fine (0,3 m) : traverse ?', 'non', cfg => {
+  const P = sim(cfg, { dt: 1 / 30, time: 3, setup: P => P.S.rig.set(-5, 20, 5) });
+  return P.S.rig.y + 1.6 > 5.3 ? 'non' : 'OUI';
+}, v => v === 'non');
+
+test('Lancé à 25 m/s dans le grand mur : traverse ?', 'non', cfg => {
+  const P = sim(cfg, { dt: 1 / 30, time: 1, setup: P => { settled(P, 0, 0, -5); P.S.velocity.set(0, 2, -25); } });
+  return P.S.rig.z > -7.8 ? 'non' : 'OUI';
+}, v => v === 'non');
+
+test('Lancé à 8 m/s dans le mur fin de gauche : traverse ?', 'non', cfg => {
+  let crossed = false;
+  sim(cfg, { dt: 1 / 30, time: 1, setup: P => { settled(P, -3.5, 0, -5); P.S.velocity.set(-8, 1, 0); },
+    probe: (t, P) => { if (P.S.rig.x < -5) crossed = true; } });
+  return crossed ? 'OUI' : 'non';
+}, v => v === 'non');
+
+test('Main rapide à travers le mur (1,2 m en 1 image) : traverse ?', 'non', cfg => {
+  let through = false;
+  sim(cfg, { time: 0.5, setup: P => settled(P, 0, 0, -7.2),
+    input: t => ({ hands: [V(-0.25, 1.0, t < 0.2 ? -0.2 : -1.4), REST[1]] }),
+    probe: (t, P) => { if (P.S.hands[0].display.z < -8.2 + 0.1 && P.S.hands[0].display.y < 3) through = true; } });
+  return through ? 'OUI' : 'non';
+}, v => v === 'non');
+
+// marcher : main posée, tirée vers l'arrière, levée, ramenée
+const stroke = (t, P) => {
+  const ph = (t % 0.5) / 0.5;           // 0..1
+  const down = ph < 0.5;
+  const z = down ? -0.6 + ph * 2 * 0.5 : 0.1 - (ph - 0.5) * 2 * 0.7;
+  const yFloor = -P.base + 0.08;     // un peu sous le dessus du sol
+  const y = down ? yFloor : yFloor + 0.35;
+  return { hands: [V(-0.25, y, z), V(0.25, y, z)] };
+};
+test('Marche 4 s : distance (m)', '> 3', cfg => {
+  const P = sim(cfg, { time: 4, setup: P => settled(P, 20, 0, 20), input: stroke });
+  return -(P.S.rig.z - 20);
+}, v => v > 3);
+test('Marche à 30 i/s : distance (m)', '> 3', cfg => {
+  const P = sim(cfg, { dt: 1 / 30, time: 4, setup: P => settled(P, 20, 0, 20), input: stroke });
+  return -(P.S.rig.z - 20);
+}, v => v > 3);
+
+test('Saut : hauteur (m)', '0,5 – 2', cfg => {
+  let base = 0, top = -1e9;
+  sim(cfg, { time: 2, setup: P => { settled(P, 20, 0, 20); base = P.S.rig.y; },
+    input: (t, P) => {
+      const y0 = -base + 0.05;
+      const y = t < 0.2 ? y0 : t < 0.32 ? y0 - (t - 0.2) / 0.12 * 0.35 : y0 + 0.5;
+      return { hands: [V(-0.25, y, -0.3), V(0.25, y, -0.3)] };
+    }, probe: (t, P) => { top = Math.max(top, P.S.rig.y); } });
+  return top - base;
+}, v => v > 0.5 && v < 2);
+
+test('Prise au mur : durée (s)', '1,0 ± 0,05', cfg => {
+  let start = -1, end = -1;
+  sim(cfg, { time: 3, setup: P => settled(P, 0, 0, -7.35),
+    input: () => ({ hands: [V(-0.25, 1.4, -0.5), REST[1]] }),
+    probe: (t, P) => { const a = P.S.hands[0].anchored && P.S.hands[0].kind === 'wall';
+      if (a && start < 0) start = t; if (!a && start >= 0 && end < 0) end = t; } });
+  return start < 0 ? 0 : (end < 0 ? 9 : end - start);
+}, v => Math.abs(v - 1) <= 0.05);
+
+test('Plafond du tunnel : la main accroche ?', 'non', cfg => {
+  let grabbed = false;
+  sim(cfg, { time: 1.5, setup: P => settled(P, 0, 0, 8),
+    input: (t, P) => ({ hands: [V(-0.25, 1.45 - P.base + 0.05, -0.1), REST[1]] }),
+    probe: (t, P) => { if (P.S.hands[0].anchored) grabbed = true; } });
+  return grabbed ? 'OUI' : 'non';
+}, v => v === 'non');
+
+test('Glisse au bord de la plateforme : main accrochée dans le vide ?', 'non', cfg => {
+  let floating = false, held = false;
+  sim(cfg, { time: 1.5, setup: P => { settled(P, 7, 3.5, -7.5); },
+    input: (t, P) => ({ hands: [V(-0.25, 3.5 - P.base - 0.02, -0.3), V(0.25, 3.5 - P.base - 0.02, -0.3)] }),
+    probe: (t, P) => {
+      if (t > 0.2 && t < 0.22) { P.S.velocity.set(14, 0, 0); P.S.slideLeft = 0.2; }
+      for (const h of P.S.hands) { if (h.anchored) held = true; if (h.anchored && h.kind === 'floor' && h.anchor.y > 3 && h.anchor.x > 9 + 0.1) floating = true; }
+    } });
+  return !held ? 'pas de prise' : floating ? 'OUI' : 'non';
+}, v => v === 'non');
+
+test('Pousser contre un mur puis lâcher : vitesse après (m/s)', '0 – 0,3', cfg => {
+  let rel = null, wasGrip = false;
+  sim(cfg, { time: 1.2, setup: P => settled(P, 0, 0, -7.2),
+    input: (t, P) => {
+      const yF = -P.base + 0.05;
+      return t < 0.6 ? { hands: [V(-0.25, yF, -0.4 + t * 0.8), V(0.25, yF, -0.4 + t * 0.8)] }
+                     : { hands: [V(-0.25, 1.2, 0.3), V(0.25, 1.2, 0.3)] };   // mains levées, en arrière
+    },
+    probe: (t, P) => { const g = P.S.hands.some(h => h.anchored);
+      if (wasGrip && !g && rel === null) rel = 0;
+      if (rel !== null) rel = Math.max(rel, Math.abs(P.S.velocity.z)); wasGrip = g; } });
+  return rel ?? -1;
+}, v => v >= 0 && v < 0.3);
+
+test('Coin entre deux caisses : tremblement (mm)', '< 1', cfg => {
+  let lo = V(1e9, 1e9, 1e9), hi = V(-1e9, -1e9, -1e9);
+  sim(cfg, { time: 2, setup: P => settled(P, 3.5, 0, -3.3),
+    input: () => ({ hands: [V(-0.25, 0.6, -0.5), V(0.25, 0.6, -0.5)] }),
+    probe: (t, P) => { if (t > 1) { lo.min(P.S.rig); hi.max(P.S.rig); } } });
+  return hi.sub(lo).length() * 1000;
+}, v => v < 1);
+
+test('Corps coincé entre les 3 caisses : tremblement (mm)', '< 1', cfg => {
+  let lo = V(1e9, 1e9, 1e9), hi = V(-1e9, -1e9, -1e9);
+  sim(cfg, { time: 3, setup: P => P.S.rig.set(3.5, 0, -4.0),
+    probe: (t, P) => { if (t > 2) { lo.min(P.S.rig); hi.max(P.S.rig); } } });
+  return hi.sub(lo).length() * 1000;
+}, v => v < 1);
+
+test('Prise au mur rechargée après avoir touché le sol (s)', '1,0 ± 0,05', cfg => {
+  let start = -1, end = -1;
+  sim(cfg, { time: 4.5, setup: P => settled(P, 0, 0, -7.35),
+    input: (t, P) => {
+      if (t < 1.3) return { hands: [V(-0.25, 1.4, -0.5), REST[1]] };            // 1re prise (jusqu'au bout)
+      if (t < 1.6) return { hands: [V(-0.25, -P.base + 0.08, -0.2), REST[1]] };  // main au sol
+      if (t < 1.8) return { hands: [V(-0.25, 1.2, -0.2), REST[1]] };            // on relève
+      return { hands: [V(-0.25, 1.4, -0.5), REST[1]] };                         // 2e prise
+    },
+    probe: (t, P) => { if (t < 1.8) return; const a = P.S.hands[0].anchored && P.S.hands[0].kind === 'wall';
+      if (a && start < 0) start = t; if (!a && start >= 0 && end < 0) end = t; } });
+  return start < 0 ? 0 : (end < 0 ? 9 : end - start);
+}, v => Math.abs(v - 1) <= 0.05);
+
+// trace d'un scénario : ?trace=wall
+const tr = new URLSearchParams(location.search).get('trace');
+if (tr === 'wall') {
+  const lines = [];
+  for (const cfg of [LEGACY, CFG]) {
+    lines.push('--- ' + (cfg === CFG ? 'nouvelle' : 'ancienne'));
+    sim(cfg, { time: 1.0, setup: P => settled(P, 0, 0, -7.2),
+      input: (t, P) => {
+        const yF = -P.base + 0.05;
+        return t < 0.6 ? { hands: [V(-0.25, yF, -0.4 + t * 0.8), V(0.25, yF, -0.4 + t * 0.8)] } : { hands: REST };
+      },
+      probe: (t, P) => { if (Math.round(t * 72) % 3 === 0 || (t > 0.58 && t < 0.66)) lines.push(
+        `t=${t.toFixed(3)} rig=${P.S.rig.toArray().map(v => v.toFixed(3))} vel=${P.S.velocity.toArray().map(v => v.toFixed(2))} ` +
+        P.S.hands.map(h => `${h.anchored ? h.kind : '-'}${h.touching ? '*' : ''}`).join(',') + ` hist=${P.S.history.length}`); } });
+  }
+  document.getElementById('log').textContent = lines.join('\n');
+  throw 0;
+}
+if (tr === 'ledge') {
+  const lines = [];
+  for (const cfg of [LEGACY, CFG]) {
+    lines.push('--- ' + (cfg === CFG ? 'nouvelle' : 'ancienne'));
+    sim(cfg, { time: 1.0, setup: P => { settled(P, 7, 3.5, -7.5); },
+      input: (t, P) => ({ hands: [V(-0.25, 3.5 - P.base - 0.02, -0.3), V(0.25, 3.5 - P.base - 0.02, -0.3)] }),
+      probe: (t, P) => {
+        if (t > 0.2 && t < 0.22) { P.S.velocity.set(14, 0, 0); P.S.slideLeft = 0.2; }
+        if (t > 0.18 && Math.round(t * 72) % 2 === 0) lines.push(`t=${t.toFixed(3)} rig=${P.S.rig.toArray().map(v => v.toFixed(3))} vel=${P.S.velocity.toArray().map(v => v.toFixed(2))} ` +
+          P.S.hands.map(h => `${h.anchored ? h.kind : '-'} a=${h.anchor.toArray().map(v => v.toFixed(2))}`).join(' | '));
+      } });
+  }
+  document.getElementById('log').textContent = lines.join('\n');
+  throw 0;
+}
+const T = document.getElementById('t');
+const results = [];
+for (const x of tests) {
+  const f = v => typeof v === 'number' ? v.toFixed(2) : v;
+  let a, b;
+  try { a = x.fn(LEGACY); } catch (e) { a = 'ERR ' + e.message; }
+  try { b = x.fn(CFG); } catch (e) { b = 'ERR ' + e.message; }
+  const ca = x.pass(a) ? 'ok' : 'ko', cb = x.pass(b) ? 'ok' : 'ko';
+  T.insertAdjacentHTML('beforeend', `<tr><td>${x.name}</td><td class=${ca}>${f(a)}</td><td class=${cb}>${f(b)}</td><td>${x.expect}</td></tr>`);
+  results.push(`${cb === 'ok' ? 'OK ' : 'KO '} | ${x.name} | ancienne ${f(a)} ${ca} | nouvelle ${f(b)} | attendu ${x.expect}`);
+}
+{ const a = (maxPen.get(LEGACY) || 0) * 1000, b = (maxPen.get(CFG) || 0) * 1000, ok = v => v < 5;
+  T.insertAdjacentHTML('beforeend', `<tr><td>Corps enfoncé dans un bloc, pire cas sur tous les tests (mm)</td><td class=${ok(a) ? 'ok' : 'ko'}>${a.toFixed(1)}</td><td class=${ok(b) ? 'ok' : 'ko'}>${b.toFixed(1)}</td><td>&lt; 5</td></tr>`);
+  results.push(`${ok(b) ? 'OK ' : 'KO '} | Corps enfoncé (pire cas, mm) | ancienne ${a.toFixed(1)} | nouvelle ${b.toFixed(1)} | attendu < 5`); }
+document.getElementById('log').textContent = results.join('\n') + '\nFINI';
+</script></body></html>
