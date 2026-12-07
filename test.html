@@ -5,8 +5,8 @@
 </head><body><h3>Tests physique : ancienne vs nouvelle</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY } from './physics.js';
-import { LEVEL, BANANAS, solidOf } from './level.js';
+import { createPhysics, CFG, LEGACY } from './physics.js?v=3';
+import { LEVEL, BANANAS, solidOf } from './level.js?v=3';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);

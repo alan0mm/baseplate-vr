@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
@@ -21,8 +21,8 @@
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createPhysics, CFG } from './physics.js';   // toute la physique (testée dans test.html)
-import { LEVEL, BANANAS, solidOf } from './level.js'; // la carte et les bananes
+import { createPhysics, CFG } from './physics.js?v=3';   // toute la physique (testée dans test.html)
+import { LEVEL, BANANAS, solidOf } from './level.js?v=3'; // la carte et les bananes
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
