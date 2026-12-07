@@ -16,13 +16,14 @@
 </script>
 </head>
 <body>
-<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout. Ramasse toutes les bananes : parcours au nord, tour à l'est, forêt à l'ouest, cheminée au sud. Ta montre est au poignet gauche.</div>
+<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout. Zones : parcours au nord, tour à l'est, forêt à l'ouest, cheminée au sud. Dans le lobby, attrape le mannequin avec la gâchette !</div>
 <script type="module">
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createPhysics, CFG } from './physics.js?v=3';   // toute la physique (testée dans test.html)
-import { LEVEL, BANANAS, solidOf } from './level.js?v=3'; // la carte et les bananes
+import { createPhysics, CFG, createProp } from './physics.js?v=4';   // toute la physique (testée dans test.html)
+import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=4'; // la carte et le mannequin
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -126,6 +127,7 @@ const FOREARM_TWIST = 0.5;  // part de la rotation du poignet reprise par l'avan
 
 let avatar = null;
 new GLTFLoader().load('gorille.glb', gltf => {
+  buildDummy(cloneModel(gltf.scene));                 // une copie intacte pour le mannequin
   const root = gltf.scene;
   root.scale.setScalar(AVATAR_SCALE);
   const bones = {};
@@ -281,100 +283,97 @@ function updateAvatar() {
   });
 }
 
-// ---------- Bananes à ramasser ----------
-const bananaGeo = new THREE.TorusGeometry(0.13, 0.04, 8, 18, Math.PI * 0.75);
-const bananaMat = new THREE.MeshStandardMaterial({ color: 0xffd93b, emissive: 0x6b5200, roughness: 0.5 });
-const bananas = BANANAS.map(([x, y, z], i) => {
-  const m = new THREE.Mesh(bananaGeo, bananaMat);
-  m.position.set(x, y, z);
-  m.rotation.set(0.3, i, Math.PI * 0.6);
-  scene.add(m);
-  return { mesh: m, base: y, taken: false };
-});
-const PICK_RADIUS = 0.35;   // une main ou la tête à moins de ça → ramassée
-let collected = 0, startTime = null, finishTime = null;
-let best = parseFloat(localStorage.getItem('baseplate-best') || 'NaN');
+// ---------- Le mannequin : un gorille debout dans le lobby, qu'on attrape avec la gâchette ----------
+const dummy = createProp(solids, DUMMY.pos, DUMMY.yaw);
+const FOOT = 0.55 * AVATAR_SCALE;   // le bas du torse est 0,55 au-dessus de l'origine du modèle
+let dummyRoot = null;
 
-// petit son quand on ramasse
-let audio = null;
-function ding(freq) {
-  try {
-    audio = audio || new AudioContext();
-    const o = audio.createOscillator(), g = audio.createGain();
-    o.frequency.value = freq; o.type = 'triangle';
-    g.gain.setValueAtTime(0.25, audio.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.25);
-    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.25);
-  } catch (e) { /* pas de son : pas grave */ }
+// pose debout : les bras descendent, coudes vers l'extérieur, les mains-boules posées au sol devant lui
+function buildDummy(root) {
+  root.scale.setScalar(AVATAR_SCALE);
+  const bones = {};
+  root.traverse(o => {
+    if (o.isBone) bones[o.name.replace(/_\d+$/, '')] = o;
+    if (o.isMesh) o.frustumCulled = false;
+  });
+  if (!bones.BrasHaut_G) return;
+  root.updateMatrixWorld(true);        // en T-pose, à l'origine, sans rotation
+  const R = HAND_RADIUS / AVATAR_SCALE;
+  ['G', 'D'].forEach(s => {
+    const upper = bones['BrasHaut_' + s], fore = bones['AvantBras_' + s], hand = bones['Main_' + s];
+    // la main devient une boule, comme pour le joueur
+    let mat = null;
+    hand.children.filter(o => o.isMesh).forEach(m => { mat = mat || m.material; m.visible = false; });
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 16), mat || handMat);
+    ball.position.set(0, R, 0);
+    hand.add(ball);
+    // bras : épaule → coude → poignet (au-dessus de la boule posée au sol)
+    const sg = s === 'G' ? 1 : -1;                       // le côté gauche du modèle est vers +X
+    const lu = fore.position.length() * AVATAR_SCALE, lf = hand.position.length() * AVATAR_SCALE;
+    const shoulder = upper.getWorldPosition(new THREE.Vector3());
+    const wrist = new THREE.Vector3(sg * 0.3, FOOT + 2 * HAND_RADIUS, 0.28);
+    const d = wrist.clone().sub(shoulder);
+    const dist = Math.min(d.length(), lu + lf - 1e-3);
+    const dn = d.clone().normalize();
+    const cosA = THREE.MathUtils.clamp((lu * lu + dist * dist - lf * lf) / (2 * lu * dist), -1, 1);
+    const pole = new THREE.Vector3(sg * 0.8, 0, -0.6);
+    pole.addScaledVector(dn, -pole.dot(dn)).normalize();
+    const elbow = shoulder.clone().addScaledVector(dn, cosA * lu).addScaledVector(pole, Math.sqrt(1 - cosA * cosA) * lu);
+    aimBone(upper, elbow.clone().sub(shoulder));
+    aimBone(fore, shoulder.clone().addScaledVector(dn, dist).sub(elbow));
+    aimBone(hand, new THREE.Vector3(0, -1, 0));          // la boule pend sous le poignet
+  });
+  scene.add(root);
+  dummyRoot = root;
+}
+function placeDummy() {
+  if (!dummyRoot) return;
+  dummyRoot.quaternion.copy(dummy.quat);
+  dummyRoot.position.set(0, -FOOT, 0).applyQuaternion(dummy.quat).add(dummy.pos);
 }
 
-// montre au poignet gauche : bananes + chrono
-const hudCanvas = document.createElement('canvas');
-hudCanvas.width = 256; hudCanvas.height = 128;
-const hudTex = new THREE.CanvasTexture(hudCanvas);
-const hud = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.07),
-  new THREE.MeshBasicMaterial({ map: hudTex, transparent: true }));
-scene.add(hud);
-// la montre suit la main gauche AFFICHÉE (même quand elle est accrochée au sol) et la rotation de la manette
-const HUD_OFFSET = new THREE.Vector3(0, 0.09, 0.15);                 // au-dessus du poignet, hors de la boule
-const HUD_TILT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 3, 0, 0)); // incliné vers le visage
-function placeHud(force) {
-  const L = handedness[0] === 'left' ? 0 : 1;
-  hud.visible = force || grips[L].visible;              // cachée si la manette n'est pas suivie
-  const q = grips[L].getWorldQuaternion(new THREE.Quaternion());
-  hud.position.copy(HUD_OFFSET).applyQuaternion(q).add(handMeshes[L].position);
-  hud.quaternion.copy(q).multiply(HUD_TILT);
+// attraper : gâchette (select) avec la main-boule qui touche le mannequin
+const GRAB_REACH = 0.12;               // marge en plus du rayon de la main
+let holder = -1;                       // quelle main le tient (-1 = personne)
+const grabPos = new THREE.Vector3(), grabQ = new THREE.Quaternion();
+const trail = [];                      // ses dernières positions, pour la vitesse au lâcher
+function tryGrab(i) {
+  const hp = handMeshes[i].position;
+  if (dummy.distanceTo(hp) > HAND_RADIUS + GRAB_REACH) return false;
+  const inv = grips[i].getWorldQuaternion(new THREE.Quaternion()).invert();
+  grabPos.copy(dummy.pos).sub(hp).applyQuaternion(inv);    // où il est, vu depuis la main
+  grabQ.copy(inv).multiply(dummy.quat);
+  holder = i; dummy.held = true; trail.length = 0;
+  return true;
 }
-const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-let hudText = '';
-function drawHud(now) {
-  const time = startTime === null ? 0 : ((finishTime ?? now) - startTime);
-  const line2 = finishTime !== null ? `BRAVO ! ${fmt(time)}` : (startTime === null ? 'trouve les bananes' : fmt(time));
-  const line3 = isNaN(best) ? '' : `record ${fmt(best)}`;
-  const text = `${collected}/${bananas.length}|${line2}|${line3}`;
-  if (text === hudText) return;                         // on ne redessine que si ça change
-  hudText = text;
-  const g = hudCanvas.getContext('2d');
-  g.clearRect(0, 0, 256, 128);
-  g.fillStyle = 'rgba(20,20,30,0.75)'; g.beginPath(); g.roundRect(0, 0, 256, 128, 24); g.fill();
-  g.fillStyle = '#ffd93b'; g.font = 'bold 46px system-ui'; g.fillText(`🍌 ${collected}/${bananas.length}`, 18, 52);
-  // le texte rétrécit s'il est trop long pour tenir sur la montre
-  const fit = (txt, size, weight, y, color) => {
-    g.fillStyle = color;
-    do { g.font = `${weight} ${size}px system-ui`; size--; } while (g.measureText(txt).width > 220 && size > 10);
-    g.fillText(txt, 18, y);
-  };
-  fit(line2, 30, 'bold', 92, '#fff');
-  fit(line3, 22, '', 118, '#aab');
-  hudTex.needsUpdate = true;
-}
-
-function updateBananas(now, S) {
-  const head = _v1.copy(camera.position).add(rig.position);
-  for (const b of bananas) {
-    if (b.taken) continue;
-    b.mesh.rotation.y += 0.03;
-    b.mesh.position.y = b.base + 0.06 * Math.sin(now * 2 + b.base);
-    const p = b.mesh.position;
-    if (p.distanceTo(head) < PICK_RADIUS + 0.1 || S.hands.some(h => p.distanceTo(h.display) < PICK_RADIUS)) {
-      b.taken = true; b.mesh.visible = false; collected++;
-      if (startTime === null) startTime = now;
-      ding(660 + collected * 20);
-      if (collected === bananas.length) {
-        finishTime = now;
-        const t = finishTime - startTime;
-        if (isNaN(best) || t < best) { best = t; localStorage.setItem('baseplate-best', String(t)); }
-        setTimeout(() => ding(1320), 150); setTimeout(() => ding(1760), 300);
-      }
-    }
+function releaseGrab(i) {
+  if (holder !== i) return;
+  holder = -1;
+  const v = new THREE.Vector3();
+  if (trail.length >= 2) {
+    const a = trail[0], b = trail[trail.length - 1];
+    if (b.t > a.t) v.subVectors(b.p, a.p).divideScalar(b.t - a.t);
   }
-  drawHud(now);
+  dummy.release(v);                    // lancé avec la vitesse de la main
 }
+function updateHeld(now) {
+  if (holder < 0) return;
+  const q = grips[holder].getWorldQuaternion(new THREE.Quaternion());
+  dummy.quat.copy(q).multiply(grabQ);
+  dummy.pos.copy(grabPos).applyQuaternion(q).add(handMeshes[holder].position);
+  trail.push({ t: now, p: dummy.pos.clone() });
+  while (trail.length > 2 && now - trail[0].t > 0.1) trail.shift();   // les 0,1 dernières secondes
+}
+[0, 1].forEach(i => {
+  const c = renderer.xr.getController(i);
+  c.addEventListener('selectstart', () => tryGrab(i));
+  c.addEventListener('selectend', () => releaseGrab(i));
+});
 
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
 const DEMO = new URLSearchParams(location.search).has('demo');
-if (DEMO) window.dbg = { THREE, scene, camera, grips, hud, rig, handMeshes, get avatar() { return avatar; } };
+if (DEMO) window.dbg = { THREE, scene, camera, grips, rig, handMeshes, dummy, get avatar() { return avatar; }, get holder() { return holder; } };
 const demoCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 100);
 const _e = new THREE.Euler();
 function demoPose(t) {
@@ -383,12 +382,31 @@ function demoPose(t) {
   grips[0].quaternion.setFromEuler(_e.set(0.8 * Math.sin(t * 1.3), 0, 1.5 * Math.sin(t)));   // on tourne le poignet
   grips[1].position.set(0.3 + 0.3 * Math.sin(t * 0.7), 1.25 + 0.25 * Math.cos(t), -0.35 - 0.15 * Math.cos(t));
   grips[1].quaternion.setFromEuler(_e.set(-0.6, 0.8 * Math.sin(t * 0.9), -1.2 * Math.sin(t * 1.1)));
-  grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const view = parseFloat(new URLSearchParams(location.search).get('view') || '0');
   demoCam.position.set(rig.position.x + 2.2 * Math.sin(view), rig.position.y + 1.5, rig.position.z - 0.3 + 2.2 * Math.cos(view));
   demoCam.lookAt(rig.position.x, rig.position.y + 1.25, rig.position.z - 0.3);
+  if (GRAB_DEMO) grabDemoPose(t);
+  grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const cam = new URLSearchParams(location.search).get('cam');   // ?cam=x,y,z,visée x,y,z
   if (cam) { const c = cam.split(',').map(Number); demoCam.position.set(c[0], c[1], c[2]); demoCam.lookAt(c[3], c[4], c[5]); }
+}
+
+// ?demo&grab : la main droite attrape le mannequin par la tête, le soulève en le penchant, puis le lâche
+// (&stop=T fige tout à T secondes, pour faire des captures d'écran au bon moment)
+const GRAB_DEMO = DEMO && new URLSearchParams(location.search).has('grab');
+const GRAB_STOP = parseFloat(new URLSearchParams(location.search).get('stop') || 'Infinity');
+const grabA = new THREE.Vector3(...DUMMY.pos).add(new THREE.Vector3(0, 0.8, 0));   // juste au-dessus de sa tête
+const grabB = new THREE.Vector3(0.6, 1.7, -1.4);                                    // levé vers le joueur
+let grabState = 0;                     // 0 = pas encore, 1 = tenu, 2 = lâché
+function grabDemoPose(t) {
+  const k = THREE.MathUtils.clamp((t - 0.6) / 1.0, 0, 1);
+  const target = grabA.clone().lerp(grabB, k * k * (3 - 2 * k));
+  grips[1].position.copy(target).sub(rig.position);
+  grips[1].quaternion.setFromEuler(_e.set(0, 0, -1.2 * k));
+}
+function grabDemoEvents(t) {
+  if (grabState === 0 && t >= 0.6) { console.log('démo : attrape =', tryGrab(1)); grabState = 1; }
+  if (grabState === 1 && t >= 1.6) { releaseGrab(1); console.log('démo : lâché, vitesse', dummy.vel.toArray()); grabState = 2; }
 }
 
 // ---------- Boucle de jeu ----------
@@ -399,14 +417,21 @@ let demoT = parseFloat(new URLSearchParams(location.search).get('t') || '0');
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   const demo = DEMO && !renderer.xr.isPresenting;
-  if (demo) { demoT += new URLSearchParams(location.search).has('freeze') ? 0 : dt; demoPose(demoT); }
+  let frozen = false;
+  if (demo) {
+    if (GRAB_DEMO) { if (demoT < GRAB_STOP) demoT += 1 / 60; else frozen = true; }   // pas fixes : captures reproductibles
+    else demoT += new URLSearchParams(location.search).has('freeze') ? 0 : dt;
+    demoPose(demoT);
+  }
   handLocal(0, handLocals[0]); handLocal(1, handLocals[1]);
   const S = phys.step(dt, camera.position, handLocals);
   rig.position.copy(S.rig);
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
+  if (demo && GRAB_DEMO && !frozen) grabDemoEvents(demoT);
+  updateHeld(demo && GRAB_DEMO ? demoT : clock.elapsedTime);
+  if (!frozen) dummy.step(GRAB_DEMO ? 1 / 60 : dt);
+  placeDummy();
   updateAvatar();
-  updateBananas(clock.elapsedTime, S);
-  placeHud(false);
   const fp = demo && new URLSearchParams(location.search).has('fp');   // ?demo&fp : vue à la 1re personne
   if (fp) camera.rotation.x = -0.45;
   if (demo && !fp && avatar) avatar.bones.Tete.traverse(o => { if (o.isMesh) o.visible = true; });

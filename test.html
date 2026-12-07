@@ -2,11 +2,11 @@
 <html lang="fr"><head><meta charset="utf-8"><title>Tests physique</title>
 <script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }</script>
 <style>body{font:14px monospace;background:#111;color:#ddd;padding:12px} .ok{color:#6d6} .ko{color:#f66} td{padding:2px 10px}</style>
-</head><body><h3>Tests physique : ancienne vs nouvelle</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
+</head><body><h3>Tests physique : ancienne vs nouvelle (joueur) + mannequin</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY } from './physics.js?v=3';
-import { LEVEL, BANANAS, solidOf } from './level.js?v=3';
+import { createPhysics, CFG, LEGACY, createProp } from './physics.js?v=4';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=4';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);
@@ -187,17 +187,59 @@ test('Prise au mur rechargée après avoir touché le sol (s)', '1,0 ± 0,05', c
   return start < 0 ? 0 : (end < 0 ? 9 : end - start);
 }, v => Math.abs(v - 1) <= 0.05);
 
-test('Bananes : dans un bloc ou flottant dans le vide', '0', cfg => {
-  const P = createPhysics(solids, cfg);
-  let bad = 0;
-  for (const [x, y, z] of BANANAS) {
-    const inside = P.deepest(V(x, y, z), 0.15);
-    const below = P.deepest(V(x, y - 0.35, z), 0.05);     // il faut une surface juste en dessous
-    if (inside || !below) { bad++; console.warn('banane mal placée', x, y, z); }
-  }
-  return bad;
-}, v => v === 0);
-
+// ---------- Le mannequin (mêmes résultats dans les deux colonnes : il n'a pas d'« ancienne » version) ----------
+const Q = (ax, ay, az, ang) => new THREE.Quaternion().setFromAxisAngle(V(ax, ay, az).normalize(), ang);
+function propSim(setup, time = 3, dt = 1 / 72, probe) {
+  const M = createProp(solids, [20, 0, 20]);
+  setup(M);
+  for (let t = 0; t < time; t += dt) { M.step(dt); probe && probe(t, M); }
+  return M;
+}
+test('Mannequin : debout au départ dans le lobby, immobile (mm)', '< 1', () => {
+  const M = createProp(solids, DUMMY.pos, DUMMY.yaw);
+  const start = M.pos.clone();
+  for (let i = 0; i < 300; i++) M.step(1 / 72);
+  return M.pos.distanceTo(start) * 1000 + M.tilt() * 1000;
+}, v => v < 1);
+test('Mannequin lâché de 2 m : posé au sol (cm)', '0 ± 1', () => {
+  const M = propSim(M => M.pos.set(20, 2, 20));
+  return M.pos.y * 100;
+}, v => Math.abs(v) < 1);
+test('Mannequin lâché couché : se redresse (degrés)', '< 3', () => {
+  const M = propSim(M => { M.pos.set(20, 1, 20); M.quat.copy(Q(0, 0, 1, Math.PI / 2)); });
+  return THREE.MathUtils.radToDeg(M.tilt());
+}, v => v < 3);
+test('Mannequin lâché la tête en bas : se redresse (degrés)', '< 3', () => {
+  const M = propSim(M => { M.pos.set(20, 1.5, 20); M.quat.copy(Q(1, 0, 0.3, Math.PI * 0.95)); }, 4);
+  return THREE.MathUtils.radToDeg(M.tilt());
+}, v => v < 3);
+test('Mannequin lancé à 15 m/s dans le grand mur : traverse ?', 'non', () => {
+  let through = false;
+  propSim(M => { M.pos.set(0, 1, -5); M.release(V(0, 2, -15)); }, 2, 1 / 30, (t, M) => { if (M.pos.z < -7.8) through = true; });
+  return through ? 'OUI' : 'non';
+}, v => v === 'non');
+test('Mannequin lâché sur la caisse du haut : reste dessus (hauteur, m)', '1,6', () => {
+  const M = propSim(M => M.pos.set(3.5, 3, -4));
+  return M.pos.y;
+}, v => Math.abs(v - 1.6) < 0.01);
+test('Mannequin lancé : rebond puis arrêt (vitesse finale, m/s)', '0', () => {
+  const M = propSim(M => { M.pos.set(20, 1, 20); M.release(V(4, 3, 0)); }, 4);
+  return M.vel.length();
+}, v => v < 0.01);
+test('Mannequin tenu : la physique ne le bouge pas (mm)', '0', () => {
+  const M = createProp(solids, [20, 2, 20]);
+  M.held = true;
+  for (let i = 0; i < 100; i++) M.step(1 / 72);
+  return Math.abs(M.pos.y - 2) * 1000;
+}, v => v < 1e-6);
+test('Mannequin : jamais enfoncé dans un bloc (pire cas, mm)', '< 5', () => {
+  let worst = 0;
+  const check = (t, M) => { for (const b of M.balls) { const h = M.deepest(M.ballWorld(b), b.r); if (h) worst = Math.max(worst, h.depth); } };
+  propSim(M => { M.pos.set(0, 1, -5); M.release(V(0, 2, -15)); }, 2, 1 / 30, check);
+  propSim(M => { M.pos.set(20, 6, 20); M.quat.copy(Q(1, 0, 0, 2)); }, 3, 1 / 72, check);
+  propSim(M => { M.pos.set(3.5, 3, -4); M.release(V(1, 0, 1)); }, 3, 1 / 72, check);
+  return worst * 1000;
+}, v => v < 5);
 test('Zone de test (20, 20) toujours dégagée', 'oui', cfg => {
   const P = createPhysics(solids, cfg);
   for (let x = 14; x <= 26; x += 0.5) for (let z = 8; z <= 26; z += 0.5)

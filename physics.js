@@ -57,6 +57,80 @@ export function sphereBox(p, r, b) {
   return { depth: gap + r, normal: n, point: p.clone().addScaledVector(n, gap) };
 }
 
+// ---------- Objet qu'on peut attraper (le mannequin) ----------
+// pos = le point sous ses pieds ; quat = son orientation ; il est fait de boules (en mètres, autour de pos).
+// Lâché : il tombe, rebondit un peu, glisse, puis se redresse tout seul quand il touche le sol.
+export const PROP_CFG = {
+  GRAVITY: 9.8, BOUNCE: 0.25, FLOOR_FRICTION: 8, RIGHTING: 5, MAX_SPEED: 15, MAX_STEP: 0.05, FLOOR_MIN_UP: 0.6,
+  BALLS: [[0, 0.2, 0, 0.2], [0, 0.42, 0, 0.2], [0, 0.66, 0.01, 0.17]],   // [x, y, z, rayon]
+};
+export function createProp(solids, pos, yaw = 0, cfg = PROP_CFG) {
+  const C = cfg;
+  const deepest = (p, r) => {
+    let best = null;
+    for (const b of solids) { const hit = sphereBox(p, r, b); if (hit && (!best || hit.depth > best.depth)) best = hit; }
+    return best;
+  };
+  const P = {
+    pos: new THREE.Vector3(...pos), quat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+    vel: new THREE.Vector3(), held: false, grounded: false,
+    balls: C.BALLS.map(([x, y, z, r]) => ({ off: new THREE.Vector3(x, y, z), r })),
+  };
+  const _w = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _fw = new THREE.Vector3();
+  // centre d'une boule dans le monde
+  P.ballWorld = (b, out = new THREE.Vector3()) => out.copy(b.off).applyQuaternion(P.quat).add(P.pos);
+  // distance de la surface du mannequin à un point (négatif = dedans)
+  P.distanceTo = p => Math.min(...P.balls.map(b => P.ballWorld(b, _w).distanceTo(p) - b.r));
+  // sort le mannequin des blocs ; renvoie true s'il est posé sur un sol
+  function resolve() {
+    let grounded = false;
+    for (let pass = 0; pass < 6; pass++) {
+      let worst = null;
+      for (const b of P.balls) {
+        const hit = deepest(P.ballWorld(b, _w), b.r);
+        if (hit && hit.depth > 1e-5 && (!worst || hit.depth > worst.depth)) worst = hit;
+      }
+      if (!worst) break;
+      P.pos.addScaledVector(worst.normal, worst.depth);
+      const into = P.vel.dot(worst.normal);
+      if (into < 0) P.vel.addScaledVector(worst.normal, -into * (1 + (into < -1 ? C.BOUNCE : 0)));
+      if (worst.normal.y >= C.FLOOR_MIN_UP) grounded = true;
+    }
+    return grounded;
+  }
+  P.step = dt => {
+    dt = Math.min(dt, 1 / 30);
+    if (P.held) { P.grounded = false; return P; }
+    P.vel.y -= C.GRAVITY * dt;
+    if (P.vel.length() > C.MAX_SPEED) P.vel.setLength(C.MAX_SPEED);
+    const move = P.vel.clone().multiplyScalar(dt);
+    const n = Math.max(1, Math.ceil(move.length() / C.MAX_STEP));
+    move.divideScalar(n);
+    let grounded = false;
+    for (let i = 0; i < n; i++) { P.pos.add(move); if (resolve()) grounded = true; }
+    P.grounded = grounded;
+    if (grounded) {
+      const f = Math.exp(-C.FLOOR_FRICTION * dt);
+      P.vel.x *= f; P.vel.z *= f;
+      if (P.vel.lengthSq() < 0.0025) P.vel.set(0, 0, 0);
+      // se redresser : garder la direction du regard, remettre la tête en haut
+      _fw.set(0, 0, 1).applyQuaternion(P.quat); _fw.y = 0;
+      if (_fw.lengthSq() < 1e-4) _fw.set(0, 1, 0).applyQuaternion(P.quat).setY(0);   // couché sur le dos/ventre
+      if (_fw.lengthSq() < 1e-6) _fw.set(0, 0, 1);
+      const upright = new THREE.Quaternion().setFromAxisAngle(_up, Math.atan2(_fw.x, _fw.z));
+      P.quat.slerp(upright, 1 - Math.exp(-C.RIGHTING * dt));
+      resolve();
+    }
+    return P;
+  };
+  // lâcher avec une vitesse (celle de la main)
+  P.release = v => { P.held = false; P.vel.copy(v); if (P.vel.length() > C.MAX_SPEED) P.vel.setLength(C.MAX_SPEED); };
+  // à quel point il penche (radians, 0 = bien droit)
+  P.tilt = () => _w.set(0, 1, 0).applyQuaternion(P.quat).angleTo(_up);
+  P.deepest = deepest;
+  return P;
+}
+
 export function createPhysics(solids, cfg = CFG) {
   const C = cfg;
   const deepest = (p, r) => {

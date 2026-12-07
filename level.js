@@ -1,18 +1,14 @@
-// La carte : chaque bloc = [cx, cy, cz, sx, sy, sz, couleur, couleur des lignes]  (centre, taille)
-// BANANAS = les bananes à ramasser [x, y, z]
+﻿// La carte : chaque bloc = [cx, cy, cz, sx, sy, sz, couleur, couleur des lignes]  (centre, taille)
 const WALL = ['#c8a77a', '#b08f62'], BOX = ['#d46a4a', '#b5543a'], STEP = ['#5f8fc9', '#4a77ad'],
   PLAT = ['#6aa85b', '#548c47'], TRUNK = ['#7a5232', '#634127'], LEAF = ['#3f8f3a', '#33772f'],
   ROCK = ['#9a9aa6', '#83838e'], GOLD = ['#e0b84a', '#c49d36'], PINK = ['#c86a9a', '#ad5683'];
 
 export const LEVEL = [];
-export const BANANAS = [];
 const add = (x, y, z, sx, sy, sz, c) => LEVEL.push([x, y, z, sx, sy, sz, ...c]);
 // bloc posé au sol, dont le dessus est à la hauteur top
 const pillar = (x, z, sx, top, sz, c) => add(x, top / 2, z, sx, top, sz, c);
 // dalle dont le dessus est à la hauteur top
 const slab = (x, top, z, sx, sz, c, th = 0.4) => add(x, top - th / 2, z, sx, th, sz, c);
-// banane posée sur une surface à la hauteur top
-const banana = (x, top, z) => BANANAS.push([x, top + 0.35, z]);
 
 // ---------- Le sol : 200 x 200 m (le dessus est à y = 0) ----------
 add(0, -0.5, 0, 200, 1, 200, ['#8f9499', '#7a7f84']);
@@ -31,11 +27,6 @@ add(-5, 5.15, 5, 3, 0.3, 3, PLAT);                 // plateforme sur les piliers
 add(0, 1.6, 8, 4, 0.4, 2, PLAT);                   // tunnel : un toit…
 add(-1.8, 0.7, 8, 0.4, 1.4, 2, WALL);              // …sur deux murs
 add(1.8, 0.7, 8, 0.4, 1.4, 2, WALL);
-banana(3.5, 1.6, -4);                              // sur les caisses
-banana(7, 3.5, -8.5);                              // en haut de l'escalier
-banana(-5, 5.3, 5);                                // sur les piliers
-banana(0, 0, 8);                                   // dans le tunnel
-banana(0, 1.8, 8);                                 // sur le tunnel (toit : dessus à 1,8 m)
 
 // ---------- Parcours (au nord) : des piliers de plus en plus hauts ----------
 // chaque pilier fait 2 x 2 m et monte de 0,6 m ; les trous grandissent vers la fin
@@ -45,16 +36,12 @@ banana(0, 1.8, 8);                                 // sur le tunnel (toit : dess
   xs.forEach((x, i) => {
     const top = 0.6 * (i + 1);
     pillar(x, z, 2, top, 2, i % 2 ? PINK : STEP);
-    if (i % 3 === 2) banana(x, top, z);
     z -= i < 6 ? 2.6 : 3.2;                        // trou de 0,6 m puis de 1,2 m
   });
   const top = 0.6 * xs.length + 0.6;               // grande plateforme d'arrivée
   pillar(0, z - 1.5, 6, top, 6, GOLD);
   add(0, top + 1.5, z - 3.6, 0.15, 3, 0.15, ROCK); // mât du drapeau
   add(0.6, top + 2.6, z - 3.6, 1.2, 0.7, 0.05, BOX); // drapeau
-  banana(-1.5, top, z - 1);
-  banana(1.5, top, z - 1);
-  banana(0, top, z - 2.5);
 }
 
 // ---------- Tour (à l'est) : un escalier de corniches qui fait le tour ----------
@@ -67,7 +54,6 @@ banana(0, 1.8, 8);                                 // sur le tunnel (toit : dess
     n++;
     const top = step * n;
     slab(x, top, z, 1, 1, n % 2 ? WALL : ROCK, 0.3);
-    if (n % 4 === 0) banana(x, top, z);
   };
   offs.forEach(o => ledge(cx + o, cz - half - 0.5));        // face nord, vers l'est
   offs.forEach(o => ledge(cx + half + 0.5, cz + o));        // face est, vers le sud
@@ -75,8 +61,6 @@ banana(0, 1.8, 8);                                 // sur le tunnel (toit : dess
   offs.forEach(o => ledge(cx - half - 0.5, cz - o));        // face ouest, vers le nord
   const top = step * n + 0.8;
   pillar(cx, cz, 4, top, 4, ROCK);                          // la tour
-  banana(cx - 1, top, cz - 1);
-  banana(cx + 1, top, cz + 1);
 }
 
 // ---------- Forêt (à l'ouest) : sauter d'arbre en arbre ----------
@@ -87,7 +71,6 @@ banana(0, 1.8, 8);                                 // sur le tunnel (toit : dess
   trees.forEach(([x, z, top], i) => {
     pillar(x, z, 0.8, top - 0.5, 0.8, TRUNK);              // tronc
     slab(x, top, z, 3, 3, LEAF, 0.5);                      // feuillage (on peut marcher dessus)
-    if (i % 2 === 0 || i === trees.length - 1) banana(x, top, z);
   });
   pillar(-18, -1.5, 1.2, 0.8, 1.2, TRUNK);                 // souche pour monter au premier arbre
 }
@@ -102,12 +85,14 @@ banana(0, 1.8, 8);                                 // sur le tunnel (toit : dess
     const side = i % 2 ? -1 : 1;
     const top = i * 1.2;
     slab(cx, top, cz + side * (gap / 2 - 0.2), 1.2, 0.4, ROCK, 0.25);
-    if (i % 3 === 0) banana(cx, top, cz + side * (gap / 2 - 0.2));
   }
   // la cheminée reste ouverte en haut ; une plateforme d'arrivée est collée à son bout
   pillar(cx + 3 + 1.5, cz, 3, h, 3, PLAT);
-  banana(cx + 4.5, h, cz);
 }
+
+// ---------- Le mannequin (un gorille debout dans le lobby, qu'on peut attraper) ----------
+// pos = point au sol sous lui ; yaw = vers où il regarde (ici vers le point de départ)
+export const DUMMY = { pos: [1.5, 0, -2.5], yaw: Math.atan2(-1.5, 2.5) };
 
 export function solidOf([cx, cy, cz, sx, sy, sz], V3) {
   return { min: new V3(cx - sx / 2, cy - sy / 2, cz - sz / 2), max: new V3(cx + sx / 2, cy + sy / 2, cz + sz / 2) };
