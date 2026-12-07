@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baseplate VR</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #87b8e8; overflow: hidden; font-family: system-ui, sans-serif; }
+  #info { position: absolute; top: 12px; left: 12px; right: 12px; color: #fff; text-shadow: 0 1px 3px #0008; font-size: 15px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout.</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// ---------- Réglages du mouvement ----------
+const GRAVITY      = 9.8;   // m/s²
+const HAND_RADIUS  = 0.10;  // taille des mains (m)
+const HAND_SPREAD  = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
+const HEAD_RADIUS  = 0.13;  // la tête est une boule qui ne traverse rien
+const BODY_RADIUS  = 0.18;  // le torse, sous la tête
+const BODY_DROP    = 0.35;  // distance tête → centre du torse
+const JUMP_MULT    = 1.25;  // force du lancer quand on lâche
+const MAX_SPEED    = 8.0;  // vitesse max après un lancer (m/s)
+const AIR_DRAG     = 0.15;  // frein en l'air
+const GROUND_DRAG  = 6.0;   // frein quand le corps glisse au sol
+const BOUNCE       = 0.15;  // rebond du corps sur les murs (0 = aucun) ; jamais sur le sol
+const HISTORY      = 6;     // images utilisées pour calculer l'élan
+const FLOOR_MIN_UP = 0.6;   // une surface « porte » si elle est tournée vers le haut (0 = mur, 1 = sol plat)
+const CEILING_MAX  = 0.3;   // surface tournée vers le bas au-delà de ça = plafond (aucune prise)
+const WALL_GRIP_TIME = 1.0; // prise totale aux murs (s) avant de devoir retoucher le sol
+const WALL_STEP      = 0.1; // le compteur de mur avance par pas de 0,1 s
+const WALL_JUMP_COST = 0.05; // chaque saut de mur enlève 0,05 s à la prise totale
+const SLIDE_TIME   = 0.2;   // la glisse dure 0,2 s…
+const SLIDE_DECAY  = 1.0;   // …pendant laquelle elle ralentit à peine
+const STOP_DECAY   = 20.0;  // puis la friction revient très vite
+let slideLeft = 0;          // temps de glisse restant
+// facteur de friction au sol pour cette image
+function floorFriction(dt) {
+  if (slideLeft > 0) { slideLeft -= dt; return Math.exp(-SLIDE_DECAY * dt); }
+  return Math.exp(-STOP_DECAY * dt);
+}
+const SLIDE_MIN_SPEED = 12.0; // bras plus rapide que ça (m/s) en touchant le sol → pas de prise, on glisse
+const LIFT_SPEED      = 0.2; // main qui remonte plus vite que ça (m/s) → elle lâche / n'accroche pas le sol
+
+// ---------- Scène ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87b8e8);
+scene.fog = new THREE.Fog(0x87b8e8, 60, 170);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556644, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(10, 20, 6);
+scene.add(sun);
+
+function gridTexture(base, line, repeatX, repeatY) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = base; g.fillRect(0, 0, 128, 128);
+  g.strokeStyle = line; g.lineWidth = 4; g.strokeRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(repeatX, repeatY);
+  t.anisotropy = 8;
+  return t;
+}
+
+// ---------- Tout ce qui est solide : des blocs (boîtes) ----------
+const solids = [];   // { min: Vector3, max: Vector3 }
+
+// cx, cy, cz = centre ; sx, sy, sz = taille
+function block(cx, cy, cz, sx, sy, sz, color, line) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(sx, sy, sz),
+    new THREE.MeshStandardMaterial({
+      map: gridTexture(color, line, Math.max(1, Math.round(Math.max(sx, sz))), Math.max(1, Math.round(sy))),
+      roughness: 0.9
+    })
+  );
+  mesh.position.set(cx, cy, cz);
+  scene.add(mesh);
+  solids.push({
+    min: new THREE.Vector3(cx - sx / 2, cy - sy / 2, cz - sz / 2),
+    max: new THREE.Vector3(cx + sx / 2, cy + sy / 2, cz + sz / 2)
+  });
+}
+
+// la baseplate (le dessus est à y = 0)
+block(0, -0.5, 0, 120, 1, 120, '#8f9499', '#7a7f84');   // 120 x 120 m (avant 80 x 80)
+
+// obstacles pour tester les collisions
+const WALL = ['#c8a77a', '#b08f62'], BOX = ['#d46a4a', '#b5543a'], STEP = ['#5f8fc9', '#4a77ad'], PLAT = ['#6aa85b', '#548c47'];
+block(  0, 1.5, -8,  10, 3, 0.4, ...WALL);   // grand mur devant
+block( -5, 1.5, -5, 0.4, 3,   6, ...WALL);   // mur à gauche
+block(  3, 0.4, -4, 0.8, 0.8, 0.8, ...BOX);  // caisses
+block(  4, 0.4, -4, 0.8, 0.8, 0.8, ...BOX);
+block(3.5, 1.2, -4, 0.8, 0.8, 0.8, ...BOX);
+for (let i = 0; i < 6; i++) {                // escalier : chaque marche monte de 0,5 m
+  const h = 0.5 * (i + 1);
+  block(7, h / 2, -2 - i * 0.8, 2, h, 0.8, ...STEP);
+}
+block(7, 3.25, -8, 4, 0.5, 3, ...PLAT);      // plateforme en haut de l'escalier
+block(-6, 2.5, 4, 0.6, 5, 0.6, ...WALL);     // piliers pour grimper
+block(-4, 2.5, 6, 0.6, 5, 0.6, ...WALL);
+block(-5, 5.15, 5, 3, 0.3, 3, ...PLAT);      // plateforme sur les piliers
+block(  0, 1.6, 8, 4, 0.4, 2, ...PLAT);      // tunnel : un toit…
+block(-1.8, 0.7, 8, 0.4, 1.4, 2, ...WALL);   // …sur deux murs
+block( 1.8, 0.7, 8, 0.4, 1.4, 2, ...WALL);
+
+// ---------- Collision boule ↔ boîte ----------
+const _q = new THREE.Vector3(), _d = new THREE.Vector3();
+// renvoie { depth, normal, point } si la boule touche la boîte, sinon null
+function sphereBox(p, r, b) {
+  _q.set(
+    THREE.MathUtils.clamp(p.x, b.min.x, b.max.x),
+    THREE.MathUtils.clamp(p.y, b.min.y, b.max.y),
+    THREE.MathUtils.clamp(p.z, b.min.z, b.max.z)
+  );
+  _d.subVectors(p, _q);
+  const dist = _d.length();
+  if (dist > 0) {
+    if (dist >= r) return null;
+    return { depth: r - dist, normal: _d.clone().divideScalar(dist), point: _q.clone() };
+  }
+  // centre à l'intérieur : on sort par la face la plus proche
+  const faces = [
+    [p.x - b.min.x, new THREE.Vector3(-1, 0, 0)], [b.max.x - p.x, new THREE.Vector3(1, 0, 0)],
+    [p.y - b.min.y, new THREE.Vector3(0, -1, 0)], [b.max.y - p.y, new THREE.Vector3(0, 1, 0)],
+    [p.z - b.min.z, new THREE.Vector3(0, 0, -1)], [b.max.z - p.z, new THREE.Vector3(0, 0, 1)]
+  ].sort((a, c) => a[0] - c[0]);
+  const [gap, n] = faces[0];
+  return { depth: gap + r, normal: n, point: p.clone().addScaledVector(n, gap) };
+}
+
+// la collision la plus profonde parmi tous les blocs
+function deepest(p, r) {
+  let best = null;
+  for (const b of solids) {
+    const hit = sphereBox(p, r, b);
+    if (hit && (!best || hit.depth > best.depth)) best = hit;
+  }
+  return best;
+}
+
+// ---------- Joueur ----------
+const rig = new THREE.Group();
+scene.add(rig);
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 300);
+camera.position.set(0, 1.6, 0);
+rig.add(camera);
+
+const grips = [renderer.xr.getControllerGrip(0), renderer.xr.getControllerGrip(1)];
+grips.forEach(g => rig.add(g));
+
+// position d'une main dans le joueur : la manette, écartée un peu vers l'extérieur
+const _side = new THREE.Vector3();
+function handLocal(i, out = new THREE.Vector3()) {
+  _side.set(1, 0, 0).applyQuaternion(camera.quaternion);  // droite du regard, à l'horizontale
+  _side.y = 0;
+  if (_side.lengthSq() < 1e-6) _side.set(1, 0, 0);
+  _side.normalize();
+  const sign = handedness[i] === 'right' ? 1 : -1;
+  return out.copy(grips[i].position).addScaledVector(_side, sign * HAND_SPREAD);
+}
+
+
+const handMat = new THREE.MeshStandardMaterial({ color: 0x5b4636, roughness: 0.8 });
+const hands = grips.map(() => {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(HAND_RADIUS, 20, 14), handMat);
+  scene.add(m);
+  return {
+    mesh: m, anchored: false, kind: null, touching: false, vel: new THREE.Vector3(),
+    anchor: new THREE.Vector3(), normal: new THREE.Vector3(),
+    world: new THREE.Vector3(), prev: new THREE.Vector3(), prevLocal: new THREE.Vector3(), hasPrev: false
+  };
+});
+
+// ---------- Avatar : le gorille de Lisandro (gorille.glb) ----------
+// Le modèle est en T-pose, 8 os : Torse, Tete, et pour chaque bras BrasHaut / AvantBras / Main
+// (_G = gauche, _D = droite). Ses bras suivent les mains VR par IK à deux os.
+const AVATAR_SCALE   = 0.5;  // le modèle fait ~2 m de haut et 4 m d'envergure : on le réduit
+const EYES_UP        = 1.78; // hauteur des yeux au-dessus de l'origine du modèle (unités du modèle)
+const EYES_FORWARD   = 0.45; // les yeux sont 0,45 devant l'axe du corps (unités du modèle)
+
+// quelle manette est la main gauche / droite
+const handedness = ['left', 'right'];
+[0, 1].forEach(i => {
+  const c = renderer.xr.getController(i);
+  rig.add(c);
+  c.addEventListener('connected', e => { if (e.data?.handedness) handedness[i] = e.data.handedness; });
+});
+
+let avatar = null;   // { root, bones, rest, arm: { G: {...}, D: {...} } }
+new GLTFLoader().load('gorille.glb', gltf => {
+  const root = gltf.scene;
+  root.scale.setScalar(AVATAR_SCALE);
+  const bones = {};
+  root.traverse(o => {
+    if (o.isBone) bones[o.name.replace(/_\d+$/, '')] = o;
+    if (o.isMesh) o.frustumCulled = false;
+  });
+  if (!bones.BrasHaut_G || !bones.BrasHaut_D) { console.warn('gorille.glb : os des bras introuvables'); return; }
+  // en vue à la 1re personne on cache la tête (la caméra serait dedans)
+  bones.Tete.traverse(o => { if (o.isMesh) o.visible = false; });
+  const rest = new Map();
+  Object.values(bones).forEach(b => rest.set(b, b.quaternion.clone()));
+  const len = (a, b) => b.position.length() * AVATAR_SCALE; // longueur d'un os = position de son enfant
+  const arm = s => ({
+    upper: bones['BrasHaut_' + s], fore: bones['AvantBras_' + s], hand: bones['Main_' + s],
+    lu: len(bones['BrasHaut_' + s], bones['AvantBras_' + s]),
+    lf: len(bones['AvantBras_' + s], bones['Main_' + s]),
+    lh: 0.56 * AVATAR_SCALE   // le centre du bloc-main est à 0,28 du poignet dans le modèle
+  });
+  avatar = { root, bones, rest, arm: { G: arm('G'), D: arm('D') } };
+
+  // les blocs-mains du modèle deviennent des sphères, avec la même couleur (même matériau)
+  ['G', 'D'].forEach(s => {
+    const bone = bones['Main_' + s];
+    let mat = null;
+    bone.children.filter(o => o.isMesh).forEach(m => { mat = mat || m.material; m.visible = false; });
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(HAND_RADIUS / AVATAR_SCALE, 24, 16), // même taille que la main qui collisionne
+      mat || handMat
+    );
+    ball.position.set(0, 0.28, 0);   // au centre de l'ancien bloc, au bout du poignet
+    ball.frustumCulled = false;
+    bone.add(ball);
+  });
+
+  // Correspondance main du gorille ↔ manette, calculée une fois en T-pose :
+  //  - la longueur du bloc (axe Y de l'os) part vers l'avant de la manette (-Z)
+  //  - la face plate du bloc (axe avant du modèle, +Z) regarde sur le côté de la manette (±X)
+  root.updateMatrixWorld(true);
+  ['G', 'D'].forEach(s => {
+    const a = avatar.arm[s];
+    const qBone = a.hand.getWorldQuaternion(new THREE.Quaternion()); // root sans rotation ici
+    const toLocal = qBone.clone().invert();
+    const bLong = new THREE.Vector3(0, 1, 0);
+    const bFlat = new THREE.Vector3(0, 0, 1).applyQuaternion(toLocal);
+    bFlat.addScaledVector(bLong, -bFlat.dot(bLong)).normalize();
+    const gLong = new THREE.Vector3(0, 0, -1);
+    const gFlat = new THREE.Vector3(s === 'G' ? 1 : -1, 0, 0);       // paumes tournées vers l'intérieur
+    const mB = new THREE.Matrix4().makeBasis(bLong, bFlat, new THREE.Vector3().crossVectors(bLong, bFlat));
+    const mG = new THREE.Matrix4().makeBasis(gLong, gFlat, new THREE.Vector3().crossVectors(gLong, gFlat));
+    a.toGrip = new THREE.Quaternion().setFromRotationMatrix(mG.multiply(mB.transpose())); // os → manette
+  });
+  scene.add(root);
+  hands.forEach(h => h.mesh.visible = false); // les mains du gorille remplacent les boules
+}, undefined, err => console.warn('gorille.glb non chargé, on garde les mains simples', err));
+
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+
+// tourne un os pour que son axe Y (le long de l'os) pointe vers dir (en monde)
+function aimBone(bone, dir) {
+  bone.updateWorldMatrix(true, false);
+  bone.getWorldQuaternion(_q1);
+  _v1.copy(Y_AXIS).applyQuaternion(_q1);
+  _q2.setFromUnitVectors(_v1, _v2.copy(dir).normalize());
+  _q1.premultiply(_q2);                                   // nouvelle rotation monde
+  bone.parent.getWorldQuaternion(_q2);
+  bone.quaternion.copy(_q2.invert().multiply(_q1));       // → rotation locale
+  bone.updateWorldMatrix(false, true);
+}
+
+function updateAvatar() {
+  if (!avatar) return;
+  const { root, rest, arm } = avatar;
+  rest.forEach((q, b) => b.quaternion.copy(q));           // repartir de la T-pose
+
+  // le corps suit la tête (position) et l'orientation horizontale du regard
+  const headPos = _v1.copy(camera.position).add(rig.position);
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  fwd.y = 0; if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
+  root.rotation.set(0, Math.atan2(fwd.x, fwd.z), 0);      // le modèle regarde vers +Z
+  // les yeux du gorille sont placés sur la caméra
+  root.position.copy(headPos).addScaledVector(fwd, -EYES_FORWARD * AVATAR_SCALE);
+  root.position.y -= EYES_UP * AVATAR_SCALE;
+  root.updateMatrixWorld(true);
+
+  const right = new THREE.Vector3().crossVectors(fwd, Y_AXIS).normalize();
+  hands.forEach((h, i) => {
+    const side = handedness[i] === 'right' ? 'D' : 'G';
+    const a = arm[side];
+    const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
+    // orientation voulue de la main = orientation de la manette (+ correspondance os ↔ manette)
+    const handQ = grips[i].getWorldQuaternion(new THREE.Quaternion()).multiply(a.toGrip);
+    const handDir = new THREE.Vector3(0, 1, 0).applyQuaternion(handQ); // du poignet vers le bout de la main
+    // le poignet est placé pour que le centre du bloc-main tombe sur la main VR
+    const wrist = h.mesh.position.clone().addScaledVector(handDir, -a.lh / 2);
+    const d = wrist.clone().sub(shoulder);
+    const dist = THREE.MathUtils.clamp(d.length(), 0.02, a.lu + a.lf - 1e-4);
+    d.setLength(dist);
+    // coude : loi des cosinus, plié vers le bas, l'arrière et l'extérieur
+    const cosA = THREE.MathUtils.clamp((a.lu * a.lu + dist * dist - a.lf * a.lf) / (2 * a.lu * dist), -1, 1);
+    const sinA = Math.sqrt(1 - cosA * cosA);
+    const dn = d.clone().normalize();
+    const pole = new THREE.Vector3(0, -1, 0).addScaledVector(fwd, -0.4)
+      .addScaledVector(right, side === 'D' ? 0.6 : -0.6);
+    pole.addScaledVector(dn, -pole.dot(dn)).normalize();
+    const elbow = shoulder.clone().addScaledVector(dn, cosA * a.lu).addScaledVector(pole, sinA * a.lu);
+    aimBone(a.upper, elbow.clone().sub(shoulder));
+    aimBone(a.fore, shoulder.clone().add(d).sub(elbow));
+    // la main reste attachée au bout de l'avant-bras (c'est son os enfant)
+    // et prend la rotation de la manette
+    a.hand.parent.updateWorldMatrix(true, false);
+    a.hand.parent.getWorldQuaternion(_q2);
+    a.hand.quaternion.copy(_q2.invert().multiply(handQ));
+    a.hand.updateWorldMatrix(false, true);
+  });
+}
+
+const velocity = new THREE.Vector3();
+const history = [];
+const tmp = new THREE.Vector3();
+const head = new THREE.Vector3();
+const torso = new THREE.Vector3();
+
+function respawn() {
+  rig.position.set(0, 0, 0);
+  velocity.set(0, 0, 0);
+  history.length = 0;
+  hands.forEach(h => { h.anchored = false; h.hasPrev = false; });
+  resetWall();
+}
+
+// ---------- Prise aux murs (commune aux deux mains) ----------
+let wallCounter = 0;   // temps passé accroché aux murs depuis le dernier contact au sol
+let wallTick = 0;      // reste de temps avant le prochain +0,1 s
+let wallJumps = 0;     // sauts de mur depuis le dernier contact au sol
+const wallLimit = () => Math.max(0, WALL_GRIP_TIME - wallJumps * WALL_JUMP_COST);
+function resetWall() { wallCounter = 0; wallTick = 0; wallJumps = 0; }
+
+// pousse le corps hors des blocs ; renvoie true s'il touche le sol
+function resolveBody() {
+  let grounded = false;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    head.copy(camera.position).add(rig.position);
+    torso.copy(head); torso.y -= BODY_DROP;
+    for (const [p, r] of [[head, HEAD_RADIUS], [torso, BODY_RADIUS]]) {
+      const hit = deepest(p, r);
+      if (!hit) continue;
+      rig.position.addScaledVector(hit.normal, hit.depth);
+      const into = velocity.dot(hit.normal);
+      // atterrir sur le corps : on s'arrête net (pas de rebond) ; les murs gardent un petit rebond
+      const bounce = hit.normal.y > 0.7 ? 0 : BOUNCE;
+      if (into < 0) velocity.addScaledVector(hit.normal, -into * (1 + bounce));
+      if (hit.normal.y > 0.7) grounded = true;
+      moved = true;
+      break; // recalculer après chaque correction
+    }
+    if (!moved) break;
+  }
+  return grounded;
+}
+
+// ---------- Boucle de jeu ----------
+const clock = new THREE.Clock();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 1 / 30);
+  const before = rig.position.clone();
+
+  // Type de surface sous la main :
+  //  'floor'  = tournée vers le haut ET sous la tête → prise sans limite
+  //  'wall'   = verticale → prise tant que le compteur de mur n'est pas plein
+  //  null     = plafond (ou sol au-dessus de la tête) → aucune prise
+  head.copy(camera.position).add(rig.position);
+  const surfaceKind = (n, p) => {
+    if (n.y >= FLOOR_MIN_UP) return p.y < head.y - 0.2 ? 'floor' : null;
+    if (n.y > -CEILING_MAX) return 'wall';
+    return null;
+  };
+
+  // les prises au sol qui ne sont plus sous le joueur lâchent
+  hands.forEach(h => {
+    if (h.anchored && h.kind === 'floor' && surfaceKind(h.normal, h.anchor) !== 'floor') h.anchored = false;
+  });
+
+  // compteur de mur : +0,1 s toutes les 0,1 s tant qu'une main tient un mur
+  if (hands.some(h => h.anchored && h.kind === 'wall')) {
+    wallTick += dt;
+    while (wallTick >= WALL_STEP) { wallTick -= WALL_STEP; wallCounter += WALL_STEP; }
+    if (wallCounter >= wallLimit() - 1e-6) {
+      hands.forEach(h => { if (h.anchored && h.kind === 'wall') h.anchored = false; });
+    }
+  }
+  // 1. D'ABORD les mains : leur vitesse par rapport au corps et leurs contacts sont lus
+  //    avant que la vitesse du joueur ne le déplace (sinon le corps bouge, puis la main
+  //    se retrouve « en retard » sur la surface → sensation de lag)
+  //    Mains : elles ne traversent rien ; prise au sol, courte prise aux murs, rien au plafond
+  const push = new THREE.Vector3();
+  let pushCount = 0;
+  const driven = new THREE.Vector3();   // part du mouvement créée par le geste des mains accrochées
+  let drivenCount = 0;                  // (sans les corrections de collision, qui ne doivent pas lancer)
+  let floorTouch = false;
+
+  hands.forEach((h, i) => {
+    h.world.copy(handLocal(i)).add(rig.position);
+    // vitesse de la main PAR RAPPORT AU CORPS (le geste du bras, pas le déplacement du joueur)
+    // (lissée sur quelques images : c'est la « dernière vitesse » mémorisée de la main)
+    if (h.hasPrev) h.vel.lerp(handLocal(i, tmp).sub(h.prevLocal).divideScalar(dt), 0.5);
+    const handVel = h.vel;
+    const lifting = handVel.y > LIFT_SPEED;     // main qui remonte : elle ne doit pas coller au sol
+    const wasTouching = h.touching;
+    h.touching = false;
+
+    if (h.anchored) {
+      tmp.subVectors(h.world, h.anchor);
+      if (tmp.dot(h.normal) > 0.01 || (h.kind === 'floor' && lifting)) {
+        h.anchored = false;                     // main levée → on lâche
+        if (h.kind === 'wall') wallJumps++;     // décoller d'un mur = saut de mur → prise plus courte
+      } else {
+        push.add(tmp.negate());                 // le corps part à l'opposé de la main
+        driven.add(tmp);
+        drivenCount++;
+        pushCount++;
+        h.touching = true;
+      }
+    }
+
+    if (!h.anchored) {
+      // test aussi le trajet depuis l'image précédente, pour ne pas traverser un mur fin
+      let hit = deepest(h.world, HAND_RADIUS);
+      if (!hit && h.hasPrev) {
+        const steps = Math.ceil(h.prev.distanceTo(h.world) / HAND_RADIUS);
+        for (let s = 1; s < steps && !hit; s++) {
+          tmp.lerpVectors(h.prev, h.world, s / steps);
+          hit = deepest(tmp, HAND_RADIUS);
+        }
+      }
+      if (hit) {
+        h.touching = true;
+        h.normal.copy(hit.normal);
+        const surface = hit.point.clone().addScaledVector(hit.normal, HAND_RADIUS);
+        const kind = surfaceKind(h.normal, surface);
+        if (kind === 'floor') { resetWall(); floorTouch = true; } // le sol recharge la prise aux murs
+
+        // vitesse du bras le long du sol
+        const along = handVel.clone().addScaledVector(h.normal, -handVel.dot(h.normal));
+        const fast = along.length() > SLIDE_MIN_SPEED;
+
+        // sol : la main n'accroche que si elle est lente ET ne remonte pas
+        const gripFloor = kind === 'floor' && !fast && !lifting;
+        const gripWall  = kind === 'wall' && wallCounter < wallLimit() - 1e-6;
+
+        if (gripFloor || gripWall) {
+          h.anchored = true;
+          h.kind = kind;
+          h.anchor.copy(surface);
+          push.add(tmp.subVectors(surface, h.world));
+          if (kind === 'wall') velocity.set(0, 0, 0);       // mur : la main se plante
+          else if (!wasTouching) { velocity.set(0, 0, 0); slideLeft = 0; } // main lente qui se pose : arrêt net
+          // (si elle glissait déjà, l'élan restant s'éteint en douceur)
+        } else {
+          if (kind === 'floor' && fast && !wasTouching) {
+            // main rapide qui touche le sol : pas de prise, le corps glisse à l'opposé du geste
+            velocity.x = -along.x; velocity.z = -along.z;
+            slideLeft = SLIDE_TIME;             // la glisse commence : 0,2 s
+          }
+          // la main pousse seulement, elle glisse sans accrocher
+          const depth = tmp.subVectors(surface, h.world).dot(h.normal);
+          if (depth > 0) push.addScaledVector(h.normal, depth);
+          const into = velocity.dot(h.normal);
+          if (into < 0) velocity.addScaledVector(h.normal, -into);
+        }
+        pushCount++;
+      }
+    }
+  });
+
+  if (pushCount > 0) {
+    rig.position.add(push.divideScalar(pushCount));
+    driven.divideScalar(pushCount);     // même moyenne que le déplacement réellement appliqué
+  }
+
+  // 2. ENSUITE la vitesse du joueur, selon ce que les mains tiennent maintenant
+  const anyGrip = hands.some(h => h.anchored);
+  const onWall  = hands.some(h => h.anchored && h.kind === 'wall');
+  if (!anyGrip) {
+    // en l'air : gravité + élan
+    velocity.y -= GRAVITY * dt;
+    const drag = Math.max(0, 1 - AIR_DRAG * dt);
+    velocity.x *= drag; velocity.z *= drag;
+    rig.position.addScaledVector(velocity, dt);
+  } else if (onWall) {
+    // main sur un mur : elle tient sans glisser
+    velocity.set(0, 0, 0);
+  } else {
+    // main au sol : l'élan restant continue et s'éteint en douceur
+    velocity.multiplyScalar(floorFriction(dt));
+    if (velocity.lengthSq() < 0.0004) velocity.set(0, 0, 0);
+    tmp.copy(velocity).multiplyScalar(dt);
+    rig.position.add(tmp);
+    hands.forEach(h => { if (h.anchored) h.anchor.add(tmp); }); // la main glisse avec le corps
+  }
+
+  // une main qui glisse au sol sans accrocher freine doucement la glisse
+  if (floorTouch && !anyGrip) {
+    const f = floorFriction(dt);
+    velocity.x *= f; velocity.z *= f;
+  }
+
+  const grounded = resolveBody();
+  if (grounded) resetWall();                    // le corps posé au sol recharge aussi la prise
+  if (grounded && !anyGrip) {
+    const f = Math.max(0, 1 - GROUND_DRAG * dt);
+    velocity.x *= f; velocity.z *= f;
+  }
+
+  // 3. Élan : on pousse, on lâche, on est lancé.
+  // Seul le geste des mains accrochées compte : les corrections de collision (main ou corps
+  // qui rentre dans le sol en atterrissant, puis est ressorti) ne donnent jamais d'élan.
+  // C'est ce qui causait les rebonds « aléatoires » (plus on tombait vite, plus on rebondissait).
+  if (drivenCount > 0) {
+    history.push(driven.divideScalar(dt));
+    if (history.length > HISTORY) history.shift();
+  } else if (history.length) {
+    const launch = new THREE.Vector3();
+    history.forEach(v => launch.add(v));
+    launch.divideScalar(history.length).multiplyScalar(JUMP_MULT);
+    launch.add(velocity);               // garde la glisse qui restait
+    if (launch.length() > MAX_SPEED) launch.setLength(MAX_SPEED);
+    velocity.copy(launch);
+    history.length = 0;
+  }
+
+  // 3. Afficher les mains (jamais dans un bloc)
+  hands.forEach((h, i) => {
+    if (h.anchored) {
+      h.mesh.position.copy(h.anchor);
+    } else {
+      h.mesh.position.copy(handLocal(i)).add(rig.position);
+      const hit = deepest(h.mesh.position, HAND_RADIUS);
+      if (hit) h.mesh.position.addScaledVector(hit.normal, hit.depth);
+    }
+    handLocal(i, h.prevLocal);
+    h.prev.copy(h.prevLocal).add(rig.position);
+    h.hasPrev = true;
+  });
+
+  if (rig.position.y < -25) respawn();
+
+  updateAvatar();
+  renderer.render(scene, camera);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
