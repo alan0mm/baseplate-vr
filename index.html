@@ -23,10 +23,10 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=11';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=12';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=11'; // la carte, le mannequin, l'ordinateur
-import { createNet } from './net.js?v=11';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=12'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=12';          // le multijoueur
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)

@@ -5,8 +5,8 @@
 </head><body><h3>Tests physique : ancienne vs nouvelle (joueur) + mannequin</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=11';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=11';
+import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=12';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=12';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);
@@ -100,6 +100,25 @@ test('Marche 4 s : distance (m)', '> 3', cfg => {
   const P = sim(cfg, { time: 4, setup: P => settled(P, 20, 0, 20), input: stroke });
   return -(P.S.rig.z - 20);
 }, v => v > 3);
+// courir : les mains alternent vite (une devant, l'autre tire vers l'arrière), comme en vidéo
+const run = (t, P) => {
+  const hand = (ph, x) => {
+    const down = ph < 0.5;
+    const z = down ? -0.6 + ph * 2 * 0.7 : 0.1 - (ph - 0.5) * 2 * 0.7;
+    const yFloor = -P.base + 0.08;
+    return V(x, down ? yFloor : yFloor + 0.3, z);
+  };
+  const ph = (t % 0.3) / 0.3;
+  return { hands: [hand(ph, -0.25), hand((ph + 0.5) % 1, 0.25)] };
+};
+test('Course mains alternées 3 s : distance (m)', '> 6', cfg => {
+  const P = sim(cfg, { time: 3, setup: P => settled(P, 20, 0, 20), input: run });
+  return -(P.S.rig.z - 20);
+}, v => v > 6);
+test('Course : gain grâce à l\'élan gardé (%)', '> 20', cfg => {
+  const d = c => -(sim(c, { time: 3, setup: P => settled(P, 20, 0, 20), input: run }).S.rig.z - 20);
+  return Math.round((d(cfg) / d({ ...cfg, RUN_CARRY: false }) - 1) * 100);
+}, v => v > 20);
 test('Marche à 30 i/s : distance (m)', '> 3', cfg => {
   const P = sim(cfg, { dt: 1 / 30, time: 4, setup: P => settled(P, 20, 0, 20), input: stroke });
   return -(P.S.rig.z - 20);

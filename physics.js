@@ -24,6 +24,8 @@ export const CFG = {
   SLIDE_TIME: 0.2,      // la glisse dure 0,2 s…
   SLIDE_DECAY: 1.0,     // …pendant laquelle elle ralentit à peine
   STOP_DECAY: 20.0,     // puis la friction revient très vite
+  RUN_CARRY: true,      // en courant (mains qui alternent), on garde l'élan en retouchant le sol
+  RUN_MIN_SPEED: 1.5,   // m/s : en dessous, poser la main arrête net comme avant
   SLIDE_MIN_SPEED: 12.0,// bras plus rapide que ça en touchant le sol → on glisse
   LIFT_SPEED: 0.2,      // main qui remonte plus vite que ça → elle lâche le sol
   MAX_STEP: 0.06,       // le corps n'avance jamais de plus que ça d'un coup (anti-traversée)
@@ -341,7 +343,12 @@ export function createPhysics(solids, cfg = CFG) {
             h.anchor.copy(surface);
             push.add(tmp.subVectors(surface, h.world));
             if (kind === 'wall') S.velocity.set(0, 0, 0);
-            else if (!wasTouching) { S.velocity.set(0, 0, 0); S.slideLeft = 0; }
+            else if (!wasTouching) {
+              // course : la main qui retape le sol garde l'élan (sinon chaque pas freinerait net)
+              const run = C.RUN_CARRY && Math.hypot(S.velocity.x, S.velocity.z) > C.RUN_MIN_SPEED;
+              if (run) { S.velocity.y = 0; S.slideLeft = C.SLIDE_TIME; }
+              else { S.velocity.set(0, 0, 0); S.slideLeft = 0; }
+            }
           } else {
             if (kind === 'floor' && fast && !wasTouching) {
               S.velocity.x = -along.x; S.velocity.z = -along.z;
