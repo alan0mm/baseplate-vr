@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
@@ -8,6 +8,7 @@
   html, body { margin: 0; height: 100%; background: #87b8e8; overflow: hidden; font-family: system-ui, sans-serif; }
   #info { position: absolute; top: 12px; left: 12px; right: 12px; color: #fff; text-shadow: 0 1px 3px #0008; font-size: 15px; }
 </style>
+<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script type="importmap">
 { "imports": {
   "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
@@ -16,14 +17,15 @@
 </script>
 </head>
 <body>
-<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout. Zones : parcours au nord, tour à l'est, forêt à l'ouest, cheminée au sud. Dans le lobby, attrape le mannequin avec la gâchette !</div>
+<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout. Zones : parcours au nord, tour à l'est, forêt à l'ouest, cheminée au sud. Dans le lobby, attrape le mannequin avec la gâchette (tire fort sur un bras pour l'arracher). Multijoueur : tape un code sur l'ordinateur du lobby avec tes mains, puis OK ; tes potes entrent le même code.</div>
 <script type="module">
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=5';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=6';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=5'; // la carte et le mannequin
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=6'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=6';          // le multijoueur
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -112,6 +114,19 @@ const handMeshes = grips.map(() => {
   return m;
 });
 
+// ---------- Qui je suis (nom et couleur, gardés d'une visite à l'autre) ----------
+const COLORS = ['#e04a4a', '#e0973a', '#e0d03a', '#4ac25a', '#3ab8e0', '#4a6ae0', '#a04ae0', '#e04aa8', '#ffffff', '#5a4636'];
+const ME = (() => {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('bpvr-me') || 'null'); } catch (e) { /* rien */ }
+  if (!saved || !saved.name) saved = { name: 'GORILLE' + Math.floor(100 + Math.random() * 900), color: COLORS[Math.floor(Math.random() * COLORS.length)] };
+  try { localStorage.setItem('bpvr-me', JSON.stringify(saved)); } catch (e) { /* rien */ }
+  // ?name=XX&color=N : un autre nom pour cet onglet seulement (pour tester à deux sur un PC)
+  const q = new URLSearchParams(location.search);
+  if (q.get('name')) return { name: q.get('name').slice(0, 14).toUpperCase(), color: COLORS[(+q.get('color') || 0) % COLORS.length] };
+  return saved;
+})();
+
 // ---------- Avatar : le gorille de Lisandro (gorille.glb) ----------
 // Os : Torse, Tete, et pour chaque bras BrasHaut / AvantBras / Main (_G = gauche, _D = droite).
 // Les bras vont toujours de l'épaule (haut du corps) au bas de la boule-main :
@@ -125,19 +140,39 @@ const WRIST_DIR    = new THREE.Vector3(0, -1, 1).normalize();
 const ELBOW_FOLLOW = 0.8;   // combien le coude suit la rotation de la main (0 = jamais)
 const FOREARM_TWIST = 0.5;  // part de la rotation du poignet reprise par l'avant-bras
 
-let avatar = null;
+let avatar = null;            // le gorille du joueur
+let gorillaTemplate = null;   // une copie intacte du modèle, pour les autres joueurs
 new GLTFLoader().load('gorille.glb', gltf => {
+  gorillaTemplate = cloneModel(gltf.scene);
   buildDummy(cloneModel(gltf.scene));                 // une copie intacte pour le mannequin
-  const root = gltf.scene;
+  avatar = makeGorilla(gltf.scene, { hideHead: true, color: ME.color });
+  if (!avatar) return;
+  scene.add(avatar.root);
+  handMeshes.forEach(m => m.visible = false); // les mains du gorille remplacent les boules
+}, undefined, err => console.warn('gorille.glb non chargé, on garde les mains simples', err));
+
+// teinte légère d'un gorille (chaque joueur a sa couleur)
+function tintGorilla(root, color) {
+  const c = new THREE.Color(color);
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    o.material = o.material.clone();
+    o.material.color.lerp(c, 0.3);
+  });
+}
+
+// prépare un gorille : mains en boules, bras étirables, correspondance main ↔ manette
+function makeGorilla(root, { hideHead = false, color = null } = {}) {
   root.scale.setScalar(AVATAR_SCALE);
   const bones = {};
   root.traverse(o => {
     if (o.isBone) bones[o.name.replace(/_\d+$/, '')] = o;
     if (o.isMesh) o.frustumCulled = false;
   });
-  if (!bones.BrasHaut_G || !bones.BrasHaut_D) { console.warn('gorille.glb : os des bras introuvables'); return; }
+  if (!bones.BrasHaut_G || !bones.BrasHaut_D) { console.warn('gorille.glb : os des bras introuvables'); return null; }
+  if (color) tintGorilla(root, color);
   // en vue à la 1re personne on cache la tête (la caméra serait dedans)
-  bones.Tete.traverse(o => { if (o.isMesh) o.visible = false; });
+  if (hideHead) bones.Tete.traverse(o => { if (o.isMesh) o.visible = false; });
   const rest = new Map();
   Object.values(bones).forEach(b => rest.set(b, b.quaternion.clone()));
 
@@ -158,7 +193,7 @@ new GLTFLoader().load('gorille.glb', gltf => {
       upperMesh: stretchGroup(upper), foreMesh: stretchGroup(fore),
     };
   };
-  avatar = { root, bones, rest, arm: { G: arm('G'), D: arm('D') } };
+  const av = { root, bones, rest, arm: { G: arm('G'), D: arm('D') } };
 
   // les blocs-mains deviennent des boules de la même couleur ; le poignet touche le bas de la boule
   const R = HAND_RADIUS / AVATAR_SCALE;
@@ -177,7 +212,7 @@ new GLTFLoader().load('gorille.glb', gltf => {
   //  - la face plate de l'ancien bloc regarde sur le côté de la manette (±X)
   root.updateMatrixWorld(true);
   ['G', 'D'].forEach(s => {
-    const a = avatar.arm[s];
+    const a = av.arm[s];
     const toLocal = a.hand.getWorldQuaternion(new THREE.Quaternion()).invert();
     const bLong = new THREE.Vector3(0, 1, 0);
     const bFlat = new THREE.Vector3(0, 0, 1).applyQuaternion(toLocal);
@@ -188,9 +223,8 @@ new GLTFLoader().load('gorille.glb', gltf => {
     const mG = new THREE.Matrix4().makeBasis(gLong, gFlat, new THREE.Vector3().crossVectors(gLong, gFlat));
     a.toGrip = new THREE.Quaternion().setFromRotationMatrix(mG.multiply(mB.transpose())); // os → manette
   });
-  scene.add(root);
-  handMeshes.forEach(m => m.visible = false); // les mains du gorille remplacent les boules
-}, undefined, err => console.warn('gorille.glb non chargé, on garde les mains simples', err));
+  return av;
+}
 
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 const Y_AXIS = new THREE.Vector3(0, 1, 0), X_AXIS = new THREE.Vector3(1, 0, 0);
@@ -221,14 +255,14 @@ function twistToward(bone, handQ, amount) {
   bone.updateWorldMatrix(false, true);
 }
 
-function updateAvatar() {
-  if (!avatar) return;
-  const { root, rest, arm } = avatar;
+// place un gorille : tête (position + rotation monde), et pour chaque main
+// { ball : centre de la boule (monde), gripQ : rotation de la manette (monde), side : 'G' ou 'D' }
+function poseGorilla(av, headPos, headQuat, hands) {
+  const { root, rest, arm } = av;
   rest.forEach((q, b) => b.quaternion.copy(q));           // repartir de la T-pose
 
   // le corps suit la tête (position) et l'orientation horizontale du regard
-  const headPos = _v1.copy(camera.position).add(rig.position);
-  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(headQuat);
   fwd.y = 0; if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
   root.rotation.set(0, Math.atan2(fwd.x, fwd.z), 0);      // le modèle regarde vers +Z
   root.position.copy(headPos).addScaledVector(fwd, -EYES_FORWARD * AVATAR_SCALE);
@@ -236,14 +270,12 @@ function updateAvatar() {
   root.updateMatrixWorld(true);
 
   const right = new THREE.Vector3().crossVectors(fwd, Y_AXIS).normalize();
-  handMeshes.forEach((ballMesh, i) => {
-    const side = handedness[i] === 'right' ? 'D' : 'G';
+  hands.forEach(({ ball, gripQ, side }) => {
     const a = arm[side];
-    const gripQ = grips[i].getWorldQuaternion(new THREE.Quaternion());
     const handQ = gripQ.clone().multiply(a.toGrip);          // orientation voulue de l'os de la main
     const handDir = Y_AXIS.clone().applyQuaternion(handQ);   // du poignet vers le centre de la boule
     // le poignet est au bas de la boule (la boule = la main qui collisionne)
-    const wrist = ballMesh.position.clone().addScaledVector(handDir, -HAND_RADIUS);
+    const wrist = ball.clone().addScaledVector(handDir, -HAND_RADIUS);
 
     const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
     const d = wrist.clone().sub(shoulder);
@@ -283,6 +315,19 @@ function updateAvatar() {
   });
 }
 
+// le gorille du joueur suit le casque et les manettes
+function myHands() {
+  return [0, 1].map(i => ({
+    ball: handMeshes[i].position,
+    gripQ: grips[i].getWorldQuaternion(new THREE.Quaternion()),
+    side: handedness[i] === 'right' ? 'D' : 'G',
+  }));
+}
+function updateAvatar() {
+  if (!avatar) return;
+  poseGorilla(avatar, camera.position.clone().add(rig.position), camera.quaternion, myHands());
+}
+
 // ---------- Le mannequin : un gorille debout dans le lobby, qu'on attrape avec la gâchette ----------
 // On peut aussi lui prendre un bras : tire assez fort et il s'arrache (pas de sang, juste une boule
 // propre à l'épaule). Le bras arraché est un objet comme un autre : on le ramasse et on le lance.
@@ -292,7 +337,7 @@ const ARM_LEN = ARM_CFG.BALLS[ARM_CFG.BALLS.length - 1][1];   // épaule → cen
 const RIP_EXTRA = 0.15;             // le bras s'étire de ça avant de s'arracher (m)
 let dummyRoot = null;
 const dummyArms = {};               // G et D : os, longueurs, pose debout, encore attaché ou pas
-const things = [{ prop: dummy, root: null, drop: FOOT }];   // tout ce qu'on attrape et lance
+const things = [{ id: 'dummy', prop: dummy, root: null, drop: FOOT }];   // tout ce qu'on attrape et lance
 
 // les morceaux d'un os (sauf la boule d'épaule) dans un groupe qu'on peut étirer
 function dummyStretchGroup(bone) {
@@ -329,7 +374,7 @@ function buildDummy(root) {
       lu: fore.position.length() * AVATAR_SCALE, lf: hand.position.length() * AVATAR_SCALE,
       foreRest: fore.position.clone(), handRest: hand.position.clone(),
       upperMesh: dummyStretchGroup(upper), foreMesh: dummyStretchGroup(fore),
-      attached: true, rest: null,
+      attached: true, rest: null, upperPos: upper.position.clone(),
     };
     // bras : épaule → coude → poignet (au-dessus de la boule posée au sol)
     const shoulder = upper.getWorldPosition(new THREE.Vector3());
@@ -420,10 +465,28 @@ function ripArm(a, target) {
   a.upper.position.set(0, 0, 0);
   a.upper.quaternion.identity(); a.fore.quaternion.identity(); a.hand.quaternion.identity();  // bras tendu le long de +Y
   scene.add(root);
-  const e = { prop, root, drop: 0, arm: a };
+  const e = { id: 'arm-' + a.side, prop, root, drop: 0, arm: a };
   things.push(e);
   placeThing(e);
   return e;
+}
+
+// recolle un bras arraché (quand on rejoint une salle où le mannequin a encore ce bras)
+function restoreArm(a) {
+  if (a.attached) return;
+  const i = things.findIndex(e => e.arm === a);
+  if (i >= 0) {
+    const e = things[i];
+    held.forEach((h, k) => { if (h && h.type === 'prop' && h.e === e) held[k] = null; });
+    scene.remove(e.root);
+    things.splice(i, 1);
+    if (typeof remoteHolder !== 'undefined') remoteHolder.delete(e.id);
+  }
+  a.torso.add(a.upper);
+  a.upper.position.copy(a.upperPos);
+  a.attached = true;
+  restArm(a);                                            // pose debout, matrices à jour
+  if (a.epaule) a.upper.attach(a.epaule);                // la boule d'épaule repart avec le bras
 }
 
 function placeThing(e) {
@@ -475,7 +538,11 @@ function tryGrab(i) {
   // si l'autre main tenait la même chose, elle la passe à celle-ci
   const j = 1 - i, o = held[j];
   if (o && ((best.e && o.e === best.e) || (best.a && o.a === best.a))) held[j] = null;
-  if (best.e) grabThing(i, best.e);
+  if (best.e) {
+    grabThing(i, best.e);
+    remoteHolder.delete(best.e.id); best.e.net = null;
+    net.send({ t: 'grab', id: best.e.id });       // je le prends (même si quelqu'un d'autre le tenait)
+  }
   else held[i] = { type: 'arm', a: best.a, off: best.a.ball.getWorldPosition(new THREE.Vector3()).sub(hp) };
   return true;
 }
@@ -490,6 +557,7 @@ function releaseGrab(i) {
     if (b.t > a.t) v.subVectors(b.p, a.p).divideScalar(b.t - a.t);
   }
   h.e.prop.release(v);                 // lancé avec la vitesse de la main
+  net.send({ t: 'rel', ...poseOf(h.e) });
 }
 // les objets tenus suivent la main (avant la physique)
 function updateHeld(now) {
@@ -511,6 +579,7 @@ function updatePulls(now) {
     if (pullArm(h.a, target)) {
       const e = ripArm(h.a, target);
       grabThing(i, e);                 // il reste dans la main
+      net.send({ t: 'rip', s: h.a.side, p: r3(e.prop.pos), q: r3(e.prop.quat) });
       held[i].trail.push({ t: now, p: e.prop.pos.clone() });
       popFeedback(i);
     }
@@ -523,6 +592,294 @@ function updatePulls(now) {
   c.addEventListener('selectstart', () => tryGrab(i));
   c.addEventListener('selectend', () => releaseGrab(i));
 });
+
+// ---------- Multijoueur : les autres gorilles, le mannequin et les bras partagés ----------
+// Chaque joueur envoie 20 fois par seconde sa tête, ses mains et ce qu'il tient.
+// Celui qui tient un objet décide où il est ; les objets libres sont simulés chez tout le monde,
+// et l'hôte renvoie leur position de temps en temps pour que tout le monde reste d'accord.
+const remotes = new Map();          // id du joueur → son gorille et ses dernières infos
+const remoteHolder = new Map();     // id d'un objet → id du joueur qui le tient
+const findThing = id => things.find(e => e.id === id);
+const r3 = v => v.toArray().map(x => Math.round(x * 1000) / 1000);
+const V = a => new THREE.Vector3(a[0], a[1], a[2]);
+const Qa = a => new THREE.Quaternion(a[0], a[1], a[2], a[3]);
+const poseOf = e => ({ id: e.id, p: r3(e.prop.pos), q: r3(e.prop.quat), v: r3(e.prop.vel) });
+function applyPose(e, st) {
+  e.prop.pos.copy(V(st.p)); e.prop.quat.copy(Qa(st.q));
+  if (st.v) e.prop.vel.copy(V(st.v));
+  placeThing(e);
+}
+const isLocallyHeld = e => held.some(h => h && h.type === 'prop' && h.e === e);
+function dropLocal(e) { held.forEach((h, i) => { if (h && h.type === 'prop' && h.e === e) held[i] = null; }); }
+function dropLocalArm(a) { held.forEach((h, i) => { if (h && h.type === 'arm' && h.a === a) held[i] = null; }); }
+
+const net = createNet({
+  onMessage: onNet,
+  onStatus: () => { if (!net.code) clearRemotes(); drawScreen(); },
+  onPeerJoin: id => net.sendTo(id, { t: 'snap', things: things.map(poseOf) }),   // un nouveau : on lui dit où sont les objets
+  onPeerLeave: id => dropRemote(id),
+});
+
+// étiquette avec le nom, au-dessus de la tête
+function nameTag(name, color) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, 256, 64);
+  g.fillStyle = color; g.fillRect(0, 56, 256, 8);
+  g.fillStyle = '#fff'; g.font = 'bold 34px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(name).slice(0, 14), 128, 30);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+  s.scale.set(0.5, 0.125, 1);
+  s.renderOrder = 10;
+  return s;
+}
+function addRemote(id, m) {
+  if (!gorillaTemplate || !Array.isArray(m.h) || !Array.isArray(m.hands) || m.hands.length !== 2) return null;
+  const av = makeGorilla(cloneModel(gorillaTemplate), { color: String(m.c || '#ffffff') });
+  if (!av) return null;
+  scene.add(av.root);
+  const tag = nameTag(m.n || '?', String(m.c || '#ffffff'));
+  scene.add(tag);
+  const r = {
+    id, av, tag, name: m.n, color: m.c, t: performance.now(), tgt: m, pull: null,
+    head: V(m.h), headQ: Qa(m.hq),
+    hands: m.hands.map(h => ({ ball: V(h.p), gripQ: Qa(h.q), side: h.s === 'D' ? 'D' : 'G' })),
+  };
+  remotes.set(id, r);
+  drawScreen();
+  return r;
+}
+function dropRemote(id) {
+  const r = remotes.get(id);
+  if (r) { scene.remove(r.av.root); scene.remove(r.tag); remotes.delete(id); }
+  // ce qu'il tenait retombe
+  remoteHolder.forEach((who, thingId) => {
+    if (who !== id) return;
+    remoteHolder.delete(thingId);
+    const e = findThing(thingId);
+    if (e && !isLocallyHeld(e)) { e.net = null; e.prop.release(new THREE.Vector3()); }
+  });
+  drawScreen();
+}
+function clearRemotes() { [...remotes.keys()].forEach(dropRemote); }
+
+// un bras arraché chez quelqu'un d'autre : on l'arrache ici aussi
+function ensureRipped(id, st) {
+  let e = findThing(id);
+  if (e || !/^arm-[GD]$/.test(id)) return e;
+  const a = dummyArms[id.slice(4)];
+  if (!a || !a.attached || !dummyRoot) return null;
+  dropLocalArm(a);
+  dummyRoot.updateMatrixWorld(true);
+  e = ripArm(a, V(st.p));
+  applyPose(e, st);
+  return e;
+}
+
+function onNet(m) {
+  const from = m.from;
+  if (!from || from === net.myId) return;
+  if (m.t === 's') {
+    let r = remotes.get(from);
+    if (!r) { r = addRemote(from, m); if (!r) return; }
+    if (!Array.isArray(m.h) || !Array.isArray(m.hands) || m.hands.length !== 2) return;
+    r.t = performance.now();
+    r.tgt = m;
+    r.pull = m.pull && /^[GD]$/.test(m.pull.s) && Array.isArray(m.pull.t) ? m.pull : null;
+    for (const hp of Array.isArray(m.hold) ? m.hold : []) {
+      const e = ensureRipped(hp.id, hp);
+      if (!e || isLocallyHeld(e)) continue;
+      e.prop.held = true;
+      remoteHolder.set(e.id, from);
+      e.net = hp;
+    }
+  } else if (m.t === 'grab') {
+    const e = findThing(m.id);
+    if (!e) return;
+    dropLocal(e);                                  // quelqu'un me le prend
+    e.prop.held = true;
+    remoteHolder.set(e.id, from);
+  } else if (m.t === 'rel') {
+    const e = findThing(m.id);
+    if (!e || remoteHolder.get(e.id) !== from) return;
+    remoteHolder.delete(e.id);
+    e.net = null;
+    applyPose(e, m);
+    e.prop.release(V(m.v));
+  } else if (m.t === 'rip') {
+    const e = ensureRipped('arm-' + m.s, m);
+    if (!e || isLocallyHeld(e)) return;
+    e.prop.held = true;
+    remoteHolder.set(e.id, from);
+    e.net = m;
+  } else if (m.t === 'snap' || m.t === 'sync') {
+    // en arrivant dans une salle, c'est l'état de la salle qui compte : les bras qu'elle a encore sont recollés
+    if (m.t === 'snap' && Array.isArray(m.things)) {
+      const ids = m.things.map(st => st.id);
+      Object.values(dummyArms).forEach(a => { if (!a.attached && !ids.includes('arm-' + a.side)) restoreArm(a); });
+    }
+    for (const st of Array.isArray(m.things) ? m.things : []) {
+      const e = ensureRipped(st.id, st);
+      if (!e || e.prop.held) continue;            // tenu par quelqu'un : c'est lui qui décide
+      applyPose(e, st);
+    }
+  }
+}
+
+// ce que j'envoie, 20 fois par seconde (avec un minuteur : ça continue même si l'onglet est caché)
+let syncTick = 0;
+setInterval(() => {
+  if (!net.online()) return;
+  const msg = {
+    t: 's', n: ME.name, c: ME.color,
+    h: r3(camera.position.clone().add(rig.position)), hq: r3(camera.quaternion),
+    hands: myHands().map(h => ({ s: h.side, p: r3(h.ball), q: r3(h.gripQ) })),
+    hold: [], pull: null,
+  };
+  held.forEach((h, i) => {
+    if (!h) return;
+    if (h.type === 'prop') msg.hold.push(poseOf(h.e));
+    else msg.pull = { s: h.a.side, t: r3(handMeshes[i].position.clone().add(h.off)) };
+  });
+  net.send(msg);
+  if (net.isHost && ++syncTick % 10 === 0) net.send({ t: 'sync', things: things.filter(e => !e.prop.held).map(poseOf) });
+}, 50);
+
+// chaque image : les autres gorilles glissent vers leur dernière position connue
+function updateRemotes(dt) {
+  const k = 1 - Math.exp(-15 * dt), now = performance.now();
+  remotes.forEach((r, id) => {
+    if (now - r.t > 4000) { dropRemote(id); return; }          // plus de nouvelles : parti
+    const m = r.tgt;
+    r.head.lerp(V(m.h), k); r.headQ.slerp(Qa(m.hq), k);
+    m.hands.forEach((h, j) => { r.hands[j].ball.lerp(V(h.p), k); r.hands[j].gripQ.slerp(Qa(h.q), k); r.hands[j].side = h.s === 'D' ? 'D' : 'G'; });
+    poseGorilla(r.av, r.head, r.headQ, r.hands);
+    r.tag.position.copy(r.head).add(new THREE.Vector3(0, 0.4, 0));
+  });
+  // les objets tenus par les autres suivent leurs messages
+  remoteHolder.forEach((who, id) => {
+    const e = findThing(id);
+    if (!e || !e.net) return;
+    e.prop.pos.lerp(V(e.net.p), k); e.prop.quat.slerp(Qa(e.net.q), k);
+  });
+}
+// les bras du mannequin tirés par les autres s'étirent ici aussi
+function updateRemotePulls() {
+  for (const a of Object.values(dummyArms)) {
+    if (!a.attached || held.some(h => h && h.type === 'arm' && h.a === a)) { a.pulledBy = null; continue; }
+    let target = null;
+    remotes.forEach(r => { if (r.pull && r.pull.s === a.side) target = V(r.pull.t); });
+    if (target) { pullArm(a, target); a.pulledBy = true; }
+    else if (a.pulledBy) { restArm(a); a.pulledBy = null; }
+  }
+}
+
+// ---------- L'ordinateur du lobby : on tape le code d'une salle avec les mains ----------
+// Deux joueurs qui entrent le même code se retrouvent ensemble.
+const KEY_ROWS = [['1', '2', '3', 'DEL'], ['4', '5', '6', 'OK'], ['7', '8', '9', 'QUIT'], ['', '0', '', '']];
+const KEY_STEP = 0.2, KEY_SIZE = 0.17, CODE_MAX = 6;
+let typed = '';
+const keys = [];
+function labelTexture(text, bg, fg = '#fff') {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = bg; g.fillRect(0, 0, 128, 128);
+  g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 8; g.strokeRect(4, 4, 120, 120);
+  g.fillStyle = fg; g.font = `bold ${text.length > 2 ? 34 : 64}px system-ui, sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 64, 68);
+  return new THREE.CanvasTexture(c);
+}
+KEY_ROWS.forEach((row, r) => row.forEach((label, c) => {
+  if (!label) return;
+  const bg = label === 'OK' ? '#2f9e44' : label === 'QUIT' ? '#c92a2a' : label === 'DEL' ? '#e67700' : '#34495e';
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(KEY_SIZE, 0.04, KEY_SIZE), [
+    new THREE.MeshStandardMaterial({ color: bg }), new THREE.MeshStandardMaterial({ color: bg }),
+    new THREE.MeshStandardMaterial({ map: labelTexture(label, bg) }), new THREE.MeshStandardMaterial({ color: bg }),
+    new THREE.MeshStandardMaterial({ color: bg }), new THREE.MeshStandardMaterial({ color: bg }),
+  ]);
+  const x = KEYPAD.x + (c - 1.5) * KEY_STEP, z = KEYPAD.z + (r - 1.5) * KEY_STEP;
+  mesh.position.set(x, KEYPAD.top + 0.02, z);
+  scene.add(mesh);
+  keys.push({ label, x, z, mesh, down: 0 });
+}));
+// l'écran, derrière le clavier
+const screenCanvas = document.createElement('canvas');
+screenCanvas.width = 512; screenCanvas.height = 256;
+const screenTex = new THREE.CanvasTexture(screenCanvas);
+const screenMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.45), new THREE.MeshBasicMaterial({ map: screenTex }));
+screenMesh.position.set(KEYPAD.x, KEYPAD.top + 0.4, KEYPAD.z - KEYPAD.size / 2 - 0.03);
+scene.add(screenMesh);
+const screenBack = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.53, 0.04), new THREE.MeshStandardMaterial({ color: 0x2b2b2b }));
+screenBack.position.set(KEYPAD.x, KEYPAD.top + 0.4, KEYPAD.z - KEYPAD.size / 2 - 0.06);
+scene.add(screenBack);
+const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new THREE.MeshStandardMaterial({ color: 0x2b2b2b }));
+screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
+scene.add(screenFoot);
+
+function drawScreen() {
+  const g = screenCanvas.getContext('2d');
+  g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
+  g.fillStyle = '#8fd3ff'; g.font = 'bold 26px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top';
+  g.fillText('SALLE MULTIJOUEUR', 20, 14);
+  g.fillStyle = '#fff'; g.font = 'bold 64px monospace';
+  g.fillText('CODE ' + (typed || '') + (typed.length < CODE_MAX ? '_' : ''), 20, 52);
+  g.font = '26px system-ui, sans-serif';
+  let line, color = '#ffd43b';
+  if (!net.code) line = 'Hors ligne : tape un code puis OK';
+  else if (net.online()) {
+    line = `Dans la salle ${net.code} : ${1 + remotes.size} joueur${remotes.size ? 's' : ''}`;
+    color = '#69db7c';
+  } else line = (net.status === 'connecté' ? 'connexion…' : net.status) + ` (salle ${net.code})`;
+  g.fillStyle = color; g.fillText(line, 20, 140);
+  g.fillStyle = '#ccc'; g.fillText('Toi : ' + ME.name, 20, 182);
+  g.fillStyle = ME.color; g.fillRect(20, 220, 472, 14);
+  screenTex.needsUpdate = true;
+}
+drawScreen();
+
+function keyFeedback(i) {
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.setValueAtTime(900, t);
+    g.gain.setValueAtTime(0.15, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.07);
+  } catch (e) { /* pas de son */ }
+  try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.4, 30); } catch (e) { /* pas de vibration */ }
+}
+// rejoindre une salle : le code affiché suit toujours la vraie salle
+function joinRoom(code) { typed = String(code); net.join(typed); drawScreen(); }
+function pressKey(label) {
+  if (/^\d$/.test(label)) { if (typed.length < CODE_MAX) typed += label; }
+  else if (label === 'DEL') typed = typed.slice(0, -1);
+  else if (label === 'OK') { if (typed) joinRoom(typed); }
+  else if (label === 'QUIT') net.leave();
+  drawScreen();
+}
+// une main qui arrive sur une touche l'appuie (il faut la quitter avant de la réappuyer)
+const handKey = [null, null], handKeyTime = [0, 0];
+function updateKeypad(now) {
+  handMeshes.forEach((m, i) => {
+    const p = m.position;
+    let hit = null;
+    if (p.y < KEYPAD.top + HAND_RADIUS + 0.05 && p.y > KEYPAD.top - 0.05)
+      hit = keys.find(k => Math.abs(p.x - k.x) < KEY_STEP / 2 && Math.abs(p.z - k.z) < KEY_STEP / 2) || null;
+    if (hit && hit !== handKey[i] && now - handKeyTime[i] > 0.15) {
+      pressKey(hit.label);
+      hit.down = now;
+      handKeyTime[i] = now;
+      keyFeedback(i);
+    }
+    handKey[i] = hit;
+  });
+  keys.forEach(k => { k.mesh.position.y = KEYPAD.top + (now - k.down < 0.15 ? 0.005 : 0.02); });
+}
+// ?room=1234 : rejoindre directement une salle (pratique pour tester)
+const ROOM_PARAM = new URLSearchParams(location.search).get('room');
+if (ROOM_PARAM && /^\d{1,6}$/.test(ROOM_PARAM)) joinRoom(ROOM_PARAM);
 
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
@@ -541,6 +898,7 @@ function demoPose(t) {
   demoCam.lookAt(rig.position.x, rig.position.y + 1.25, rig.position.z - 0.3);
   if (GRAB_DEMO) grabDemoPose(t);
   if (RIP_DEMO) ripDemoPose(t);
+  if (TYPE_DEMO) typeDemoPose(t);
   grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const cam = new URLSearchParams(location.search).get('cam');   // ?cam=x,y,z,visée x,y,z
   if (cam) { const c = cam.split(',').map(Number); demoCam.position.set(c[0], c[1], c[2]); demoCam.lookAt(c[3], c[4], c[5]); }
@@ -566,8 +924,31 @@ function grabDemoEvents(t) {
 
 // ?demo&rip : la main droite attrape la main du mannequin, tire jusqu'à arracher le bras, puis le lance
 const RIP_DEMO = DEMO && new URLSearchParams(location.search).has('rip');
-const DET = GRAB_DEMO || RIP_DEMO;     // démo à pas fixes
+// ?demo&type=1234 : la main droite tape le code sur l'ordinateur du lobby puis appuie sur OK
+const TYPE_DEMO = DEMO && new URLSearchParams(location.search).get('type');
+const DET = GRAB_DEMO || RIP_DEMO || !!TYPE_DEMO;     // démo à pas fixes
+if (TYPE_DEMO) phys.S.rig.set(KEYPAD.x + 0.1, 0, KEYPAD.z + 1.0);    // devant l'ordinateur
+let typeBase = null;                   // position du joueur au début (la manette ne dépend pas d'où il est)
+function typeDemoPose(t) {
+  const seq = [...TYPE_DEMO.replace(/\D/g, ''), 'OK'];
+  const tt = Math.max(0, t - 0.6);     // 0,6 s pour se poser au sol avant de taper
+  const n = Math.floor(tt / 0.6), f = t < 0.6 ? 0 : (tt % 0.6) / 0.6;
+  const k = keys.find(k => k.label === seq[Math.min(n, seq.length - 1)]);
+  if (!k) return;
+  // au-dessus de la touche, on descend dessus, on remonte
+  const down = n < seq.length && f > 0.35 && f < 0.7;
+  const target = new THREE.Vector3(k.x, KEYPAD.top + (down ? HAND_RADIUS + 0.02 : 0.35), k.z);   // on effleure la touche (sans pousser sur le bureau)
+  if (!typeBase && t >= 0.5) typeBase = rig.position.clone();
+  grips[1].position.copy(target).sub(typeBase || rig.position);
+  grips[1].quaternion.identity();
+  grips[0].position.set(-0.45, 1.25, 0.1);           // la main gauche reste sur le côté
+  grips[0].quaternion.identity();
+}
 let ripPlan = null, ripState = 0;
+// ?demo&spawn=x,z : démarrer ailleurs (pour voir deux joueurs côte à côte)
+const SPAWN = DEMO && new URLSearchParams(location.search).get('spawn');
+if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0, sz); }
+if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, keys, remoteHolder });
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
   if (!ripPlan) {
@@ -607,11 +988,12 @@ renderer.setAnimationLoop(() => {
   let frozen = false;
   if (demo) {
     if (DET) {                         // pas fixes : captures reproductibles (on attend que le modèle soit chargé)
-      if (!dummyRoot) frozen = true;
+      if (!dummyRoot && !TYPE_DEMO) frozen = true;
+      else if (ROOM_PARAM && !TYPE_DEMO && !net.online()) frozen = true;   // ?room : on attend d'être dans la salle
       else if (demoT < GRAB_STOP) demoT += 1 / 60; else frozen = true;
     }
     else demoT += new URLSearchParams(location.search).has('freeze') ? 0 : dt;
-    if (!(DET && !dummyRoot)) demoPose(demoT);
+    if (!(DET && !dummyRoot) || TYPE_DEMO) demoPose(demoT);
   }
   handLocal(0, handLocals[0]); handLocal(1, handLocals[1]);
   const S = phys.step(dt, camera.position, handLocals);
@@ -622,8 +1004,11 @@ renderer.setAnimationLoop(() => {
   const now = demo && DET ? demoT : clock.elapsedTime;
   updateHeld(now);
   if (!frozen) things.forEach(e => e.prop.step(DET ? 1 / 60 : dt));
+  updateRemotes(dt);
   things.forEach(placeThing);
   updatePulls(now);
+  updateRemotePulls();
+  updateKeypad(clock.elapsedTime);
   updateAvatar();
   const fp = demo && new URLSearchParams(location.search).has('fp');   // ?demo&fp : vue à la 1re personne
   if (fp) camera.rotation.x = -0.45;

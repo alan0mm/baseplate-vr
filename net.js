@@ -1,0 +1,127 @@
+// Multijoueur de Baseplate VR, avec PeerJS (les casques se parlent directement).
+// Une salle = un code. Le premier joueur qui entre le code devient l'« hôte » de la salle :
+// les autres se connectent à lui, et il renvoie à tout le monde ce que chacun envoie.
+// Si l'hôte part, un autre joueur reprend sa place tout seul.
+// window.Peer vient de <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js">.
+
+const PREFIX = 'baseplate-vr-salle-';
+
+export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
+  const N = {
+    code: null,          // le code de la salle (null = hors ligne)
+    isHost: false,
+    myId: null,
+    status: 'hors ligne',
+    conns: new Map(),    // (hôte) les joueurs connectés à moi
+    host: null,          // (joueur) ma connexion à l'hôte
+  };
+  let gen = 0;           // chaque nouvelle tentative ignore les vieux évènements
+  let peer = null;
+  const setStatus = s => { N.status = s; onStatus && onStatus(s); };
+
+  function reset() {
+    gen++;
+    if (peer) { try { peer.destroy(); } catch (e) { /* déjà fermé */ } }
+    peer = null;
+    N.conns.forEach((c, id) => onPeerLeave && onPeerLeave(id));
+    N.conns.clear();
+    N.host = null;
+    N.isHost = false;
+    N.myId = null;
+  }
+
+  N.join = code => {
+    reset();
+    N.code = String(code);
+    if (!window.Peer) { setStatus('erreur : réseau pas chargé'); return; }
+    claim();
+  };
+  N.leave = () => { reset(); N.code = null; setStatus('hors ligne'); };
+
+  // essayer de devenir l'hôte ; si quelqu'un l'est déjà, on se connecte à lui
+  function claim() {
+    const g = ++gen;
+    setStatus('connexion…');
+    const p = peer = new window.Peer(PREFIX + N.code);
+    p.on('open', id => {
+      if (g !== gen) return;
+      N.isHost = true; N.myId = id;
+      setStatus('connecté');
+    });
+    p.on('connection', c => { if (g === gen) wire(c, g); });
+    p.on('error', err => {
+      if (g !== gen) return;
+      if (err.type === 'unavailable-id') { try { p.destroy(); } catch (e) { /* rien */ } joinAsClient(); }
+      else retryLater(g, err);
+    });
+    p.on('disconnected', () => { if (g === gen && !p.destroyed) { try { p.reconnect(); } catch (e) { /* rien */ } } });
+  }
+
+  function joinAsClient() {
+    const g = ++gen;
+    const p = peer = new window.Peer();
+    p.on('open', id => {
+      if (g !== gen) return;
+      N.myId = id;
+      N.host = p.connect(PREFIX + N.code, { reliable: true });
+      wire(N.host, g);
+    });
+    p.on('error', err => {
+      if (g !== gen) return;
+      // l'hôte vient de partir : on essaie de prendre sa place (petit délai au hasard pour ne pas tous y aller en même temps)
+      if (err.type === 'peer-unavailable') { try { p.destroy(); } catch (e) { /* rien */ } setTimeout(() => { if (g === gen) claim(); }, 200 + Math.random() * 800); }
+      else retryLater(g, err);
+    });
+  }
+
+  function retryLater(g, err) {
+    console.warn('réseau :', err && err.type, err);
+    setStatus('erreur réseau, on réessaie…');
+    setTimeout(() => { if (g === gen && N.code) claim(); }, 3000);
+  }
+
+  function wire(c, g) {
+    c.on('open', () => {
+      if (g !== gen) return;
+      if (N.isHost) { N.conns.set(c.peer, c); onPeerJoin && onPeerJoin(c.peer); }
+      else setStatus('connecté');
+    });
+    c.on('data', msg => {
+      if (g !== gen || !msg || typeof msg !== 'object') return;
+      if (N.isHost) {
+        msg.from = c.peer;                                  // l'hôte sait qui parle
+        N.conns.forEach((o, id) => { if (id !== c.peer && o.open) o.send(msg); });
+      }
+      onMessage(msg);
+    });
+    const gone = () => {
+      if (g !== gen) return;
+      if (N.isHost) {
+        if (N.conns.delete(c.peer)) onPeerLeave && onPeerLeave(c.peer);
+      } else {
+        // l'hôte est parti : quelqu'un doit reprendre la salle
+        setStatus('l’hôte est parti, on reprend…');
+        try { peer.destroy(); } catch (e) { /* rien */ }
+        const g2 = ++gen;
+        setTimeout(() => { if (g2 === gen && N.code) claim(); }, 200 + Math.random() * 800);
+      }
+    };
+    c.on('close', gone);
+    c.on('error', gone);
+  }
+
+  // envoyer à tout le monde (l'hôte envoie à chacun, un joueur envoie à l'hôte qui relaie)
+  N.send = msg => {
+    msg.from = N.myId;
+    if (N.isHost) N.conns.forEach(c => { if (c.open) c.send(msg); });
+    else if (N.host && N.host.open) N.host.send(msg);
+  };
+  // (hôte) envoyer à un seul joueur
+  N.sendTo = (id, msg) => {
+    msg.from = N.myId;
+    const c = N.conns.get(id);
+    if (c && c.open) c.send(msg);
+  };
+  N.online = () => !!N.myId && (N.isHost || (N.host && N.host.open));
+  return N;
+}
