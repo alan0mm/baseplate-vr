@@ -23,10 +23,10 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=7';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=8';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=7'; // la carte, le mannequin, l'ordinateur
-import { createNet } from './net.js?v=7';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=8'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=8';          // le multijoueur
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -88,7 +88,8 @@ byColor.forEach(({ color, line, geos }) => {
   scene.add(mesh);
   geos.forEach(g => g.dispose());
 });
-const phys = createPhysics(solids);
+const PCFG = { ...CFG };                 // réglages du joueur (le mode grand agrandit le corps)
+const phys = createPhysics(solids, PCFG);
 
 // ---------- Joueur ----------
 const rig = new THREE.Group();
@@ -160,18 +161,29 @@ new GLTFLoader().load('gorille.glb', gltf => {
   buildDummy(cloneModel(gltf.scene));                 // une copie intacte pour le mannequin
   avatar = makeGorilla(gltf.scene, { hideHead: true, color: ME.color });
   if (!avatar) return;
+  setLook(avatar, ME.look || 'base', ME.color);
   scene.add(avatar.root);
   handMeshes.forEach(m => m.visible = false); // les mains du gorille remplacent les boules
 }, undefined, err => console.warn('gorille.glb non chargé, on garde les mains simples', err));
 
 // teinte légère d'un gorille (chaque joueur a sa couleur)
-function tintGorilla(root, color) {
+function tintGorilla(root, color, amount = 0.3) {
   const c = new THREE.Color(color);
   root.traverse(o => {
     if (!o.isMesh) return;
-    o.material = o.material.clone();
-    o.material.color.lerp(c, 0.3);
+    if (!o.userData.base) { o.material = o.material.clone(); o.userData.base = o.material.color.clone(); }
+    o.material.color.copy(o.userData.base).lerp(c, amount);
   });
+}
+// l'apparence : 'base' (ta couleur, taille normale) ou 'big' (grand et rouge)
+const BIG_SIZE = 1.6;
+function setLook(av, look, color) {
+  const big = look === 'big';
+  av.look = look;
+  av.size = big ? BIG_SIZE : 1;
+  av.root.scale.setScalar(AVATAR_SCALE * av.size);
+  av.balls.forEach(b => b.scale.setScalar(1 / av.size));      // les mains-boules gardent leur taille (celle de la physique)
+  tintGorilla(av.root, big ? '#ff1a1a' : color, big ? 0.75 : 0.3);
 }
 
 // prépare un gorille : mains en boules, bras étirables, correspondance main ↔ manette
@@ -206,7 +218,7 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
       upperMesh: stretchGroup(upper), foreMesh: stretchGroup(fore),
     };
   };
-  const av = { root, bones, rest, arm: { G: arm('G'), D: arm('D') } };
+  const av = { root, bones, rest, arm: { G: arm('G'), D: arm('D') }, size: 1, look: 'base', balls: [] };
 
   // les blocs-mains deviennent des boules de la même couleur ; le poignet touche le bas de la boule
   const R = HAND_RADIUS / AVATAR_SCALE;
@@ -218,6 +230,7 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
     ball.position.set(0, R, 0);
     ball.frustumCulled = false;
     bone.add(ball);
+    av.balls.push(ball);
   });
 
   // Correspondance os de la main ↔ manette, calculée une fois en T-pose :
@@ -278,8 +291,9 @@ function poseGorilla(av, headPos, headQuat, hands) {
   const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(headQuat);
   fwd.y = 0; if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
   root.rotation.set(0, Math.atan2(fwd.x, fwd.z), 0);      // le modèle regarde vers +Z
-  root.position.copy(headPos).addScaledVector(fwd, -EYES_FORWARD * AVATAR_SCALE);
-  root.position.y -= EYES_UP * AVATAR_SCALE;
+  const size = av.size || 1;
+  root.position.copy(headPos).addScaledVector(fwd, -EYES_FORWARD * AVATAR_SCALE * size);
+  root.position.y -= EYES_UP * AVATAR_SCALE * size;
   root.updateMatrixWorld(true);
 
   const right = new THREE.Vector3().crossVectors(fwd, Y_AXIS).normalize();
@@ -294,8 +308,8 @@ function poseGorilla(av, headPos, headQuat, hands) {
     const d = wrist.clone().sub(shoulder);
     let dist = d.length();
     // main trop loin : le bras s'étire (un peu plus que nécessaire, pour garder le coude stable)
-    const k = Math.max(1, dist / (0.97 * (a.lu + a.lf)));
-    const lu = a.lu * k, lf = a.lf * k;
+    const k = Math.max(1, dist / (0.97 * (a.lu + a.lf) * size));
+    const lu = a.lu * size * k, lf = a.lf * size * k;
     a.upperMesh.scale.set(1, k, 1); a.foreMesh.scale.set(1, k, 1);
     a.fore.position.copy(a.foreRest).multiplyScalar(k);
     a.hand.position.copy(a.handRest).multiplyScalar(k);
@@ -336,9 +350,22 @@ function myHands() {
     side: handedness[i] === 'right' ? 'D' : 'G',
   }));
 }
+const myHead = () => camera.position.clone().multiplyScalar(playerSize).add(rig.position);
 function updateAvatar() {
   if (!avatar) return;
-  poseGorilla(avatar, camera.position.clone().add(rig.position), camera.quaternion, myHands());
+  poseGorilla(avatar, myHead(), camera.quaternion, myHands());
+}
+
+// ---------- Mon apparence (OPTION 1 = normal, OPTION 2 = grand et rouge) ----------
+let playerSize = 1;
+function applyMyLook(look) {
+  ME.look = look;
+  playerSize = look === 'big' ? BIG_SIZE : 1;
+  rig.scale.setScalar(playerSize);                              // tout mon espace (tête, mains) grandit
+  PCFG.HEAD_RADIUS = CFG.HEAD_RADIUS * playerSize;
+  PCFG.BODY_RADIUS = CFG.BODY_RADIUS * playerSize;
+  PCFG.BODY_DROP = CFG.BODY_DROP * playerSize;
+  if (avatar) setLook(avatar, look, ME.color);
 }
 
 // ---------- Le mannequin : un gorille debout dans le lobby, qu'on attrape avec la gâchette ----------
@@ -699,6 +726,8 @@ function onNet(m) {
     if (!Array.isArray(m.h) || !Array.isArray(m.hands) || m.hands.length !== 2) return;
     r.t = performance.now();
     r.tgt = m;
+    const lk = m.lk === 'big' ? 'big' : 'base';
+    if (r.av.look !== lk) setLook(r.av, lk, String(r.color || '#ffffff'));
     r.pull = m.pull && /^[GD]$/.test(m.pull.s) && Array.isArray(m.pull.t) ? m.pull : null;
     for (const hp of Array.isArray(m.hold) ? m.hold : []) {
       const e = ensureRipped(hp.id, hp);
@@ -746,7 +775,7 @@ setInterval(() => {
   if (!net.online()) return;
   const msg = {
     t: 's', n: ME.name, c: ME.color,
-    h: r3(camera.position.clone().add(rig.position)), hq: r3(camera.quaternion),
+    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : 'base',
     hands: myHands().map(h => ({ s: h.side, p: r3(h.ball), q: r3(h.gripQ) })),
     hold: [], pull: null,
   };
@@ -790,7 +819,7 @@ function updateRemotePulls() {
 
 // ---------- L'ordinateur du lobby : on tape le code d'une salle avec les mains ----------
 // Deux joueurs qui entrent le même code se retrouvent ensemble.
-const KEY_ROWS = [['1', '2', '3', 'DEL'], ['4', '5', '6', 'OK'], ['7', '8', '9', 'QUIT'], ['', '0', '', '']];
+const KEY_ROWS = [['1', '2', '3', 'DEL', 'OPTION 1'], ['4', '5', '6', 'OK', 'OPTION 2'], ['7', '8', '9', 'QUIT', ''], ['', '0', '', '', '']];
 const KEY_STEP = 0.2, KEY_SIZE = 0.17, CODE_MAX = 6;
 let typed = '';
 const keys = [];
@@ -800,20 +829,21 @@ function labelTexture(text, bg, fg = '#fff') {
   const g = c.getContext('2d');
   g.fillStyle = bg; g.fillRect(0, 0, 128, 128);
   g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 8; g.strokeRect(4, 4, 120, 120);
-  g.fillStyle = fg; g.font = `bold ${text.length > 2 ? 34 : 64}px system-ui, sans-serif`;
+  g.fillStyle = fg; g.font = `bold ${text.length > 5 ? 24 : text.length > 2 ? 34 : 64}px system-ui, sans-serif`;
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(text, 64, 68);
   return new THREE.CanvasTexture(c);
 }
 KEY_ROWS.forEach((row, r) => row.forEach((label, c) => {
   if (!label) return;
-  const bg = label === 'OK' ? '#2f9e44' : label === 'QUIT' ? '#c92a2a' : label === 'DEL' ? '#e67700' : '#34495e';
+  const bg = label === 'OK' ? '#2f9e44' : label === 'QUIT' ? '#c92a2a' : label === 'DEL' ? '#e67700'
+    : label === 'OPTION 1' ? '#7048e8' : label === 'OPTION 2' ? '#e8590c' : '#34495e';
   // une seule matière par touche (moins d'appels de dessin) : les côtés prennent la couleur du fond de l'étiquette
   const geo = new THREE.BoxGeometry(KEY_SIZE, 0.04, KEY_SIZE);
   const uv = geo.attributes.uv;
   for (let i = 0; i < 24; i++) if (Math.floor(i / 4) !== 2) uv.setXY(i, 0.5, 0.15);
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: labelTexture(label, bg) }));
-  const x = KEYPAD.x + (c - 1.5) * KEY_STEP, z = KEYPAD.z + (r - 1.5) * KEY_STEP;
+  const x = KEYPAD.x + (c - 2) * KEY_STEP, z = KEYPAD.z + (r - 1.5) * KEY_STEP;
   mesh.position.set(x, KEYPAD.top + 0.02, z);
   scene.add(mesh);
   keys.push({ label, x, z, mesh, down: 0 });
@@ -847,7 +877,7 @@ function drawScreen() {
     color = '#69db7c';
   } else line = (net.status === 'connecté' ? 'connexion…' : net.status) + ` (salle ${net.code})`;
   g.fillStyle = color; g.fillText(line, 20, 140);
-  g.fillStyle = '#ccc'; g.fillText('Toi : ' + ME.name, 20, 182);
+  g.fillStyle = '#ccc'; g.fillText('Toi : ' + ME.name + (ME.look === 'big' ? '  (GRAND)' : ''), 20, 182);
   g.fillStyle = ME.color; g.fillRect(20, 220, 472, 14);
   screenTex.needsUpdate = true;
 }
@@ -870,6 +900,8 @@ function pressKey(label) {
   else if (label === 'DEL') typed = typed.slice(0, -1);
   else if (label === 'OK') { if (typed) joinRoom(typed); }
   else if (label === 'QUIT') net.leave();
+  else if (label === 'OPTION 1') applyMyLook('base');
+  else if (label === 'OPTION 2') applyMyLook('big');
   drawScreen();
 }
 // une main qui arrive sur une touche l'appuie (il faut la quitter avant de la réappuyer)
@@ -943,7 +975,9 @@ const DET = GRAB_DEMO || RIP_DEMO || !!TYPE_DEMO;     // démo à pas fixes
 if (TYPE_DEMO) phys.S.rig.set(KEYPAD.x + 0.1, 0, KEYPAD.z + 1.0);    // devant l'ordinateur
 let typeBase = null;                   // position du joueur au début (la manette ne dépend pas d'où il est)
 function typeDemoPose(t) {
-  const seq = [...TYPE_DEMO.replace(/\D/g, ''), 'OK'];
+  // chiffres = touches, a = OPTION 1, b = OPTION 2 ; OK à la fin s'il y a des chiffres
+  const seq = [...TYPE_DEMO].map(c => c === 'a' ? 'OPTION 1' : c === 'b' ? 'OPTION 2' : c).filter(c => /^\d$|^OPTION/.test(c));
+  if (/\d/.test(TYPE_DEMO)) seq.push('OK');
   const tt = Math.max(0, t - 0.6);     // 0,6 s pour se poser au sol avant de taper
   const n = Math.floor(tt / 0.6), f = t < 0.6 ? 0 : (tt % 0.6) / 0.6;
   const k = keys.find(k => k.label === seq[Math.min(n, seq.length - 1)]);
@@ -952,7 +986,7 @@ function typeDemoPose(t) {
   const down = n < seq.length && f > 0.35 && f < 0.7;
   const target = new THREE.Vector3(k.x, KEYPAD.top + (down ? HAND_RADIUS + 0.02 : 0.35), k.z);   // on effleure la touche (sans pousser sur le bureau)
   if (!typeBase && t >= 0.5) typeBase = rig.position.clone();
-  grips[1].position.copy(target).sub(typeBase || rig.position);
+  grips[1].position.copy(target).sub(playerSize !== 1 ? rig.position : (typeBase || rig.position)).divideScalar(playerSize);   // la manette est dans l'espace du joueur (agrandi en mode grand)
   grips[1].quaternion.identity();
   grips[0].position.set(-0.45, 1.25, 0.1);           // la main gauche reste sur le côté
   grips[0].quaternion.identity();
@@ -961,7 +995,7 @@ let ripPlan = null, ripState = 0;
 // ?demo&spawn=x,z : démarrer ailleurs (pour voir deux joueurs côte à côte)
 const SPAWN = DEMO && new URLSearchParams(location.search).get('spawn');
 if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0, sz); }
-if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, keys, remoteHolder });
+if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder });
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
   if (!ripPlan) {
@@ -1008,8 +1042,8 @@ renderer.setAnimationLoop(() => {
     else demoT += new URLSearchParams(location.search).has('freeze') ? 0 : dt;
     if (!(DET && !dummyRoot) || TYPE_DEMO) demoPose(demoT);
   }
-  handLocal(0, handLocals[0]); handLocal(1, handLocals[1]);
-  const S = phys.step(dt, camera.position, handLocals);
+  handLocal(0, handLocals[0]).multiplyScalar(playerSize); handLocal(1, handLocals[1]).multiplyScalar(playerSize);
+  const S = phys.step(dt, camera.position.clone().multiplyScalar(playerSize), handLocals);
   rig.position.copy(S.rig);
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
   if (demo && GRAB_DEMO && !frozen) grabDemoEvents(demoT);
