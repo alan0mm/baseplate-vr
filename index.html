@@ -535,9 +535,147 @@ function stepSound(i) {
     s.start();
   } catch (e) { /* pas de son, tant pis */ }
 }
+// ---------- Sang (style dessin animé) : gouttes qui volent, taches au sol qui s'effacent ----------
+// Inspiré des vidéos : sang très foncé, taches irrégulières avec plein de petites gouttes autour,
+// le moignon continue de couler, les objets arrachés gouttent, et les mains deviennent rouges.
+const BLOOD_MAX = 400;
+const bloodMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.018, 0),
+  new THREE.MeshStandardMaterial({ color: 0x4a0000, roughness: 0.2 }), BLOOD_MAX);
+bloodMesh.frustumCulled = false; bloodMesh.count = 0; scene.add(bloodMesh);
+const drops = [], splats = [], bleeders = [];
+const splatGeo = new THREE.PlaneGeometry(2, 2);
+const _m4 = new THREE.Matrix4(), _q4 = new THREE.Quaternion(), _s4 = new THREE.Vector3(), _z = new THREE.Vector3(0, 0, 1);
+// 4 formes de taches dessinées au hasard : une grosse flaque bosselée + des éclaboussures autour
+const splatMaps = [0, 1, 2, 3].map(() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'); g.fillStyle = '#fff';
+  const blob = (x, y, r) => { g.beginPath(); for (let a = 0; a <= 20; a++) { const t = a / 20 * Math.PI * 2, rr = r * (0.75 + Math.random() * 0.4); g.lineTo(x + Math.cos(t) * rr, y + Math.sin(t) * rr); } g.fill(); };
+  blob(64, 64, 22 + Math.random() * 10);
+  for (let k = 0; k < 6; k++) blob(64 + (Math.random() - 0.5) * 50, 64 + (Math.random() - 0.5) * 50, 6 + Math.random() * 10);
+  for (let k = 0; k < 18; k++) { const a = Math.random() * 6.28, d = 30 + Math.random() * 30; blob(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 1.5 + Math.random() * 3.5); }
+  const t = new THREE.CanvasTexture(c); return t;
+});
+const splatMats = splatMaps.map(m => new THREE.MeshStandardMaterial({ color: 0x2e0000, roughness: 0.15, alphaMap: m, transparent: true,
+  depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
+function emitDrop(p, v, s) {
+  if (drops.length >= BLOOD_MAX) drops.shift();
+  drops.push({ p: p.clone(), v, s });
+}
+function bloodBurst(p, n = 40) {
+  for (let k = 0; k < n; k++) {
+    const v = new THREE.Vector3(Math.random() - 0.5, Math.random() * 0.9 + 0.3, Math.random() - 0.5).multiplyScalar(2 + Math.random() * 2.5);
+    emitDrop(p, v, 0.4 + Math.random() * 1.4);
+  }
+  squishSound(p);
+}
+// un point qui saigne pendant un moment (moignon du cou ou de l'épaule, tête ou bras arrachés)
+function addBleeder(obj, local, secs, rate) { bleeders.push({ obj, local: local.clone(), until: performance.now() + secs * 1000, rate, acc: 0 }); }
+function addSplat(p, n, big = 1) {
+  const m = new THREE.Mesh(splatGeo, splatMats[Math.floor(Math.random() * splatMats.length)].clone());
+  m.position.copy(p).addScaledVector(n, 0.004 + Math.random() * 0.002);
+  m.quaternion.setFromUnitVectors(_z, n);
+  m.rotateZ(Math.random() * Math.PI * 2);
+  m.scale.setScalar((0.035 + Math.random() * 0.08) * big);
+  m.userData.born = performance.now();
+  m.renderOrder = 1;
+  scene.add(m); splats.push(m);
+  if (splats.length > 220) { const o = splats.shift(); scene.remove(o); o.material.dispose(); }
+}
+// mains rouges de sang après avoir arraché quelque chose (ça part tout seul au bout de 40 s)
+const bloodyHands = [0, 0];
+function bloodyHand(i) {
+  const m = handMeshes[i];
+  if (!m.userData.cleanColor) { m.material = m.material.clone(); m.userData.cleanColor = m.material.color.clone(); }
+  bloodyHands[i] = performance.now();
+}
+const _bloodCol = new THREE.Color(0x5a0000);
+function updateBlood(dt) {
+  const now = performance.now();
+  for (let k = bleeders.length - 1; k >= 0; k--) {
+    const b = bleeders[k];
+    if (now > b.until || !b.obj.parent) { bleeders.splice(k, 1); continue; }
+    const left = (b.until - now) / 1000;
+    b.acc += dt * b.rate * Math.min(1, left / 1.5);          // ça coule de moins en moins
+    const p = b.obj.localToWorld(b.local.clone());
+    while (b.acc >= 1) { b.acc--; emitDrop(p, new THREE.Vector3((Math.random() - 0.5) * 0.6, Math.random() * 0.5, (Math.random() - 0.5) * 0.6), 0.4 + Math.random() * 0.8); }
+  }
+  for (let k = drops.length - 1; k >= 0; k--) {
+    const d = drops[k];
+    d.v.y -= 9.8 * dt; d.p.addScaledVector(d.v, dt);
+    const hit = phys.deepest(d.p, 0.015);
+    if (hit || d.p.y < -30) { if (hit && Math.random() < 0.35) addSplat(hit.point, hit.normal, d.s > 1.2 ? 1.6 : 1); drops.splice(k, 1); }
+  }
+  handMeshes.forEach((m, i) => {
+    if (!m.userData.cleanColor) return;
+    const k = bloodyHands[i] ? 1 - THREE.MathUtils.clamp((now - bloodyHands[i] - 30000) / 10000, 0, 1) : 0;
+    m.material.color.copy(m.userData.cleanColor).lerp(_bloodCol, 0.85 * k);
+  });
+  bloodMesh.count = drops.length;
+  drops.forEach((d, k) => { _s4.setScalar(d.s); _m4.compose(d.p, _q4, _s4); bloodMesh.setMatrixAt(k, _m4); });
+  bloodMesh.instanceMatrix.needsUpdate = true;
+  for (let k = splats.length - 1; k >= 0; k--) {         // les taches restent 60 s puis s'effacent
+    const o = splats[k], a = (now - o.userData.born) / 1000;
+    if (a > 60) o.material.opacity = Math.max(0, 1 - (a - 60) / 8);
+    if (a > 68) { scene.remove(o); o.material.dispose(); splats.splice(k, 1); }
+  }
+}
+
+// ---------- Sons : arrachage, vent quand on va vite, atterrissage ----------
+let noiseBuf = null;
+function getNoise() {
+  if (!noiseBuf) {
+    const sr = audioCtx.sampleRate;
+    noiseBuf = audioCtx.createBuffer(1, sr, sr);
+    const d = noiseBuf.getChannelData(0);
+    for (let k = 0; k < sr; k++) d[k] = Math.random() * 2 - 1;
+  }
+  return noiseBuf;
+}
+function ac() { audioCtx = audioCtx || new AudioContext(); if (audioCtx.state === 'suspended') audioCtx.resume(); return audioCtx; }
+function squishSound(p) {             // « splotch » mou, moins fort si c'est loin
+  try {
+    const A = ac(), t = A.currentTime;
+    const dist = p.distanceTo(camera.getWorldPosition(new THREE.Vector3()));
+    const vol = 0.8 / (1 + dist * 0.4);
+    const s = A.createBufferSource(), f = A.createBiquadFilter(), g = A.createGain();
+    s.buffer = getNoise(); s.playbackRate.value = 0.6 + Math.random() * 0.3;
+    f.type = 'bandpass'; f.Q.value = 3;
+    f.frequency.setValueAtTime(900, t); f.frequency.exponentialRampToValueAtTime(250, t + 0.25);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    s.connect(f).connect(g).connect(A.destination); s.start(t); s.stop(t + 0.32);
+  } catch (e) { }
+}
+function landThud(k) {                 // « boum » grave quand on retombe de haut
+  try {
+    const A = ac(), t = A.currentTime, o = A.createOscillator(), g = A.createGain();
+    o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.2);
+    g.gain.setValueAtTime(0.7 * k, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g).connect(A.destination); o.start(t); o.stop(t + 0.26);
+    [0, 1].forEach(i => { try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.6 * k, 120); } catch (e) { } });
+  } catch (e) { }
+}
+let wind = null;
+function updateWind(speed) {           // le vent monte avec la vitesse
+  if (!audioCtx) return;
+  try {
+    if (!wind) {
+      const s = audioCtx.createBufferSource(), f = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+      s.buffer = getNoise(); s.loop = true; f.type = 'lowpass'; g.gain.value = 0;
+      s.connect(f).connect(g).connect(audioCtx.destination); s.start();
+      wind = { f, g };
+    }
+    const t = audioCtx.currentTime, k = THREE.MathUtils.clamp((speed - 3) / 9, 0, 1);
+    wind.g.gain.setTargetAtTime(0.22 * k, t, 0.15);
+    wind.f.frequency.setTargetAtTime(250 + speed * 90, t, 0.15);
+  } catch (e) { }
+}
+
 function updateSteps(S, now) {
   S.hands.forEach((h, i) => {
-    if (h.touching && !wasTouching[i] && now - lastStep[i] > 0.1) { stepSound(i); lastStep[i] = now; }
+    if (h.touching && !wasTouching[i] && now - lastStep[i] > 0.1) {
+      stepSound(i); lastStep[i] = now;
+      try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.25, 30); } catch (e) { }   // petit tap dans la manette
+    }
     wasTouching[i] = h.touching;
   });
 }
@@ -561,6 +699,9 @@ function ripArm(a, target) {
   const e = { id: 'arm-' + a.side, prop, root, drop: 0, arm: a };
   things.push(e);
   placeThing(e);
+  bloodBurst(shoulder, 60);
+  addBleeder(a.torso, a.upperPos, 4, 12);                // l'épaule coule
+  addBleeder(root, new THREE.Vector3(0, 0, 0), 6, 10);    // le bras arraché goutte
   return e;
 }
 
@@ -616,6 +757,7 @@ function grabThing(i, e) {
 }
 function tryGrab(i) {
   if (held[i]) releaseGrab(i);
+  if (deadUntil) return false;         // mort : on ne peut rien attraper
   if (ME.look === 'big' && tryGrabHead(i)) return true;   // le grand gorille rouge attrape les têtes
   const hp = handMeshes[i].position;
   if (ME.look === 'big') {             // il peut aussi tenir un autre joueur par le corps (pour lui arracher la tête)
@@ -692,6 +834,7 @@ function updatePulls(now) {
     if (pullArm(h.a, target)) {
       const e = ripArm(h.a, target);
       grabThing(i, e);                 // il reste dans la main
+      bloodyHand(i);
       net.send({ t: 'rip', s: h.a.side, p: r3(e.prop.pos), q: r3(e.prop.quat) });
       held[i].trail.push({ t: now, p: e.prop.pos.clone() });
       popFeedback(i);
@@ -723,16 +866,29 @@ function tryGrabHead(i) {
   const cands = [];
   if (dummyRoot && dummyTete) cands.push('dummy');
   remotes.forEach((r, id) => cands.push(id));
+  // la tête OU le corps (pour un autre joueur), selon ce qui est le plus près de la main ;
+  // si l'autre main tient déjà sa tête, celle-ci prend forcément le corps (et inversement)
+  const reach = HAND_RADIUS * playerSize + GRAB_REACH;
+  const o = held[1 - i];
   let best = null, bestD = Infinity;
   for (const v of cands) {
     const t = victimTete(v);
     if (!t || !t.visible) continue;
-    const { c, r } = headInfo(t);
-    const d = c.distanceTo(hp) - r;
-    if (d <= HAND_RADIUS * playerSize + GRAB_REACH && d < bestD) { best = v; bestD = d; }
+    const otherHead = o && o.type === 'head' && o.v === v, otherBody = o && o.type === 'body' && o.v === v;
+    if (!otherHead) {
+      const { c, r } = headInfo(t);
+      const d = c.distanceTo(hp) - r;
+      if (d <= reach && d < bestD) { best = { type: 'head', v }; bestD = d; }
+    }
+    const rm = remotes.get(v);
+    if (rm && !otherBody) {
+      const tb = rm.av.bones.Torse.getWorldPosition(new THREE.Vector3());
+      const d = tb.distanceTo(hp) - 0.25 * rm.av.size;
+      if (d <= reach && (d < bestD || otherHead)) { best = { type: 'body', v }; bestD = d; }
+    }
   }
   if (!best) return false;
-  held[i] = { type: 'head', v: best, start: hp.clone() };
+  held[i] = best.type === 'head' ? { type: 'head', v: best.v, start: hp.clone() } : { type: 'body', v: best.v };
   return true;
 }
 // la tête devient un objet : une copie de la tête là où elle était, et l'originale disparaît
@@ -749,10 +905,14 @@ function popHead(tete, id) {
   root.attach(clone);
   const prop = createProp(solids, [c.x, c.y, c.z], 0, { ...PROP_CFG, RIGHTING: 0, BALLS: [[0, 0, 0, r]] });
   tete.visible = false;
-  headless.push({ tete, until: performance.now() + HEAD_REGROW });
+  if (tete === dummyTete) dummyRespawnAt = performance.now() + RESPAWN_DELAY;   // le mannequin réapparaîtra entier
+  else headless.push({ tete, until: performance.now() + RESPAWN_DELAY + 300 });   // la tête revient quand il réapparaît
   const e = { id, prop, root, drop: 0, head: true, born: performance.now() };
   things.push(e);
   placeThing(e);
+  bloodBurst(c.clone().add(new THREE.Vector3(0, -r, 0)), 80);   // ça gicle du cou
+  addBleeder(tete.parent, tete.userData.rest || tete.position, 5, 14);   // le cou coule
+  addBleeder(root, new THREE.Vector3(0, -r, 0), 8, 10);   // la tête goutte
   return e;
 }
 // l'autre main (pas la main i) tient-elle le corps de la victime ?
@@ -762,9 +922,45 @@ function holdsBody(i, v) {
   if (v === 'dummy') return h.type === 'prop' && h.e.id === 'dummy';
   return h.type === 'body' && h.v === v;
 }
-function loseMyHead() {                // c'est moi qui me fais décapiter : je repars au départ
-  phys.respawn();
+// ---------- Mort et réapparition ----------
+// Décapité : écran noir pendant 4 s, puis on réapparaît au départ. Le mannequin aussi : 4 s sans tête,
+// puis il réapparaît au milieu, entier (tête et bras).
+const RESPAWN_DELAY = 4000;
+let deadUntil = 0, dummyRespawnAt = 0;
+const blackout = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12),
+  new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.BackSide, transparent: true, opacity: 0, depthTest: false, depthWrite: false }));
+blackout.renderOrder = 999; blackout.visible = false; blackout.frustumCulled = false;
+camera.add(blackout);
+if (!camera.parent) scene.add(camera);
+function loseMyHead() {                // c'est moi qui me fais décapiter
+  deadUntil = performance.now() + RESPAWN_DELAY;
   [0, 1].forEach(i => { held[i] = null; try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 300); } catch (e) { } });
+}
+function respawnDummy() {
+  Object.values(dummyArms).forEach(a => { dropLocalArm(a); restoreArm(a); });
+  dropLocal(things[0]);
+  remoteHolder.delete('dummy');
+  dummy.held = false;
+  dummy.pos.set(...DUMMY.pos); dummy.vel.set(0, 0, 0);
+  dummy.quat.setFromAxisAngle(Y_AXIS, DUMMY.yaw);
+  if (dummyTete) { dummyTete.visible = true; unstretchHead(dummyTete); }
+  for (let k = headless.length - 1; k >= 0; k--) if (headless[k].tete === dummyTete) headless.splice(k, 1);
+  placeThing(things[0]);
+  popFeedback(0);
+}
+function updateDeath() {
+  const now = performance.now();
+  if (deadUntil) {
+    const left = deadUntil - now;
+    blackout.visible = true;
+    if (left > 0) blackout.material.opacity = Math.min(1, (RESPAWN_DELAY - left) / 250);   // le noir arrive vite
+    else {
+      if (!blackout.userData.respawned) { phys.respawn(); blackout.userData.respawned = true; }
+      blackout.material.opacity = Math.max(0, 1 + left / 400);                         // puis s'en va doucement
+      if (left <= -400) { deadUntil = 0; blackout.visible = false; blackout.userData.respawned = false; }
+    }
+  }
+  if (dummyRespawnAt && now > dummyRespawnAt) { dummyRespawnAt = 0; respawnDummy(); }
 }
 // la tête résiste : elle suit un peu la main (le cou s'étire) avant de lâcher
 function stretchHead(t, offWorld) {
@@ -791,6 +987,7 @@ function pullHead(i, h, now) {
   const e = popHead(t, 'head-' + (net.myId || 'solo') + '-' + (++headCount));   // elle part d'où le cou l'avait tirée
   unstretchHead(t);
   grabThing(i, e);
+  bloodyHand(i); bloodyHand(1 - i);    // les deux mains : une tenait le corps
   held[i].trail.push({ t: now, p: e.prop.pos.clone() });
   popFeedback(i);
   net.send({ t: 'behead', v: h.v, id: e.id, p: r3(e.prop.pos), q: r3(e.prop.quat) });
@@ -1138,6 +1335,7 @@ function demoPose(t) {
   if (TYPE_DEMO) typeDemoPose(t);
   if (BEHEAD_DEMO) beheadDemoPose(t);
   if ((BEHEAD_DEMO || RIP_DEMO) && dummyRoot && !NOBODY) bodyDemoPose();
+  if (window.gripOverride) window.gripOverride.forEach((w, i) => { if (w) { grips[i].position.copy(w).sub(rig.position).divideScalar(playerSize); grips[i].quaternion.identity(); } });   // tests : mains placées à la main (monde)
   grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const cam = new URLSearchParams(location.search).get('cam');   // ?cam=x,y,z,visée x,y,z
   if (cam) { const c = cam.split(',').map(Number); demoCam.position.set(c[0], c[1], c[2]); demoCam.lookAt(c[3], c[4], c[5]); }
@@ -1233,7 +1431,7 @@ if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0
 if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
-if (DEMO) { Object.assign(window.dbg, { tryGrabHead, popHead, headInfo }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
+if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
   if (!ripPlan) {
@@ -1281,7 +1479,10 @@ renderer.setAnimationLoop(() => {
     if (!(DET && !dummyRoot) || TYPE_DEMO) demoPose(demoT);
   }
   handLocal(0, handLocals[0]).multiplyScalar(playerSize); handLocal(1, handLocals[1]).multiplyScalar(playerSize);
+  const vyBefore = phys.S.velocity.y, wasGrounded = phys.S.grounded;
   const S = phys.step(dt, camera.position.clone().multiplyScalar(playerSize), handLocals);
+  if (!wasGrounded && (S.grounded || S.hands.some(h => h.touching)) && vyBefore < -5) landThud(Math.min(1, -vyBefore / 12));
+  updateWind(S.velocity.length());
   rig.position.copy(S.rig);
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
   updateSteps(S, clock.elapsedTime);
@@ -1297,6 +1498,8 @@ renderer.setAnimationLoop(() => {
   updatePulls(now);
   updateRemotePulls();
   updateHeads();
+  updateDeath();
+  updateBlood(DET && demo ? 1 / 60 : Math.min(dt, 0.05));
   updateKeypad(clock.elapsedTime);
   updateAvatar();
   const fp = demo && new URLSearchParams(location.search).has('fp');   // ?demo&fp : vue à la 1re personne
