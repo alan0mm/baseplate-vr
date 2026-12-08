@@ -4,9 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Baseplate VR</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
 <style>
-  html, body { margin: 0; height: 100%; background: #87b8e8; overflow: hidden; font-family: system-ui, sans-serif; }
-  #info { position: absolute; top: 12px; left: 12px; right: 12px; color: #fff; text-shadow: 0 1px 3px #0008; font-size: 15px; }
+  html, body { margin: 0; height: 100%; background: #87b8e8; overflow: hidden; font-family: 'Press Start 2P', monospace; }
+  #info { position: absolute; top: 12px; left: 12px; right: 12px; color: #fff; text-shadow: 2px 2px 0 #0008; font-size: 10px; line-height: 1.7; }
+  button { font-family: 'Press Start 2P', monospace !important; font-size: 11px !important; }
 </style>
 <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script type="importmap">
@@ -27,6 +30,10 @@ import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
 import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=12'; // la carte, le mannequin, l'ordinateur
 import { createNet } from './net.js?v=12';          // le multijoueur
+
+// police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
+const PX = "'Press Start 2P', monospace";
+try { await Promise.race([document.fonts.load(`16px ${PX}`), new Promise(r => setTimeout(r, 2000))]); } catch (e) { }
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -841,7 +848,7 @@ function nameTag(name, color) {
   const g = c.getContext('2d');
   g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, 256, 64);
   g.fillStyle = color; g.fillRect(0, 56, 256, 8);
-  g.fillStyle = '#fff'; g.font = 'bold 34px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = '#fff'; g.font = `18px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(String(name).slice(0, 14), 128, 30);
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
   s.scale.set(0.5, 0.125, 1);
@@ -1014,7 +1021,7 @@ function labelTexture(text, bg, fg = '#fff') {
   const g = c.getContext('2d');
   g.fillStyle = bg; g.fillRect(0, 0, 128, 128);
   g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 8; g.strokeRect(4, 4, 120, 120);
-  g.fillStyle = fg; g.font = `bold ${text.length > 5 ? 24 : text.length > 2 ? 34 : 64}px system-ui, sans-serif`;
+  g.fillStyle = fg; g.font = `${text.length > 5 ? 13 : text.length > 2 ? 18 : 44}px ${PX}`;
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(text, 64, 68);
   return new THREE.CanvasTexture(c);
@@ -1050,11 +1057,11 @@ scene.add(screenFoot);
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
-  g.fillStyle = '#8fd3ff'; g.font = 'bold 26px system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top';
-  g.fillText('SALLE MULTIJOUEUR', 20, 14);
-  g.fillStyle = '#fff'; g.font = 'bold 64px monospace';
-  g.fillText('CODE ' + (typed || '') + (typed.length < CODE_MAX ? '_' : ''), 20, 52);
-  g.font = '26px system-ui, sans-serif';
+  g.fillStyle = '#8fd3ff'; g.font = `18px ${PX}`; g.textAlign = 'left'; g.textBaseline = 'top';
+  g.fillText('SALLE MULTIJOUEUR', 20, 18);
+  g.fillStyle = '#fff'; g.font = `40px ${PX}`;
+  g.fillText('CODE ' + (typed || '') + (typed.length < CODE_MAX ? '_' : ''), 20, 62);
+  g.font = `13px ${PX}`;
   let line, color = '#ffd43b';
   if (!net.code) line = 'Hors ligne : tape un code puis OK';
   else if (net.online()) {
