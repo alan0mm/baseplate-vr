@@ -789,7 +789,7 @@ function grabThing(i, e) {
 }
 function tryGrab(i) {
   if (held[i]) releaseGrab(i);
-  if (deadUntil) return false;         // mort : on ne peut rien attraper
+  if (deadUntil || myArmGone(i)) return false;   // mort ou bras arraché : on ne peut rien attraper
   if (ME.look === 'big' && tryGrabHead(i)) return true;   // le grand gorille rouge attrape les têtes
   const hp = handMeshes[i].position;
   if (ME.look === 'big') {             // il peut aussi tenir un autre joueur par le corps (pour lui arracher la tête)
@@ -832,7 +832,7 @@ function releaseGrab(i) {
   if (!h) return;
   held[i] = null;
   if (h.type === 'head') unstretchHead(victimTete(h.v));   // la tête reprend sa place
-  if (h.type === 'head' || h.type === 'body') return;   // lâché avant d'avoir arraché : rien ne se passe
+  if (h.type === 'head' || h.type === 'body' || h.type === 'parm') return;   // lâché avant d'avoir arraché : rien ne se passe
   if (h.type === 'arm') { if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
   if (h.trail.length >= 2) {
@@ -857,6 +857,7 @@ function updateHeld(now) {
 function updatePulls(now) {
   held.forEach((h, i) => {
     if (h && h.type === 'head') { pullHead(i, h, now); return; }
+    if (h && h.type === 'parm') { pullPlayerArm(i, h, now); return; }
     if (!h || h.type !== 'arm') return;
     if (!h.a.attached) { held[i] = null; return; }
     const target = handMeshes[i].position.clone().add(h.off);
@@ -918,18 +919,26 @@ function tryGrabHead(i) {
     const rm = remotes.get(v);
     const { c, r } = headInfo(t);
     const dHead = c.distanceTo(hp) - r;
+    // ses bras (pour un autre joueur)
+    let dArm = Infinity, armSide = null;
+    if (rm) for (const sd of ['G', 'D']) { const dA = playerArmDistance(rm.av, sd, hp); if (dA < dArm) { dArm = dA; armSide = sd; } }
     if (otherBody) {
       if (dHead <= reach && dHead < bestD) { best = { type: 'head', v }; bestD = dHead; }
+      if (dArm <= reach && dArm < bestD) { best = { type: 'parm', v, side: armSide }; bestD = dArm; }
     } else if (rm) {
+      // sans tenir le corps, toucher la tête ou un bras attrape le corps
       const tb = rm.av.bones.Torse.getWorldPosition(new THREE.Vector3());
-      const d = Math.min(tb.distanceTo(hp) - 0.25 * rm.av.size, dHead);
+      const d = Math.min(tb.distanceTo(hp) - 0.25 * rm.av.size, dHead, dArm);
       if (d <= reach && d < bestD) { best = { type: 'body', v }; bestD = d; }
     }
     // (le mannequin sans corps tenu : c'est l'attrape normale, plus bas, qui prend le corps)
   }
   if (!best) return false;
   // la tête : on mesure l'écart entre les deux mains (tirer = écarter les mains, comme dans la vraie vie)
-  held[i] = best.type === 'head' ? { type: 'head', v: best.v, start: hp.clone().sub(handMeshes[1 - i].position) } : bodyHold(i, best.v);
+  const start = hp.clone().sub(handMeshes[1 - i].position);
+  held[i] = best.type === 'head' ? { type: 'head', v: best.v, start }
+    : best.type === 'parm' ? { type: 'parm', v: best.v, side: best.side, start }
+    : bodyHold(i, best.v);
   return true;
 }
 // tenir un autre joueur par le corps : il suit ma main (là où sa tête était par rapport à ma main)
@@ -978,6 +987,7 @@ function popHead(tete, id) {
     if (!dummy.held) dummy.vel.add(new THREE.Vector3((Math.random() - 0.5) * 1.5, 0.5, (Math.random() - 0.5) * 1.5));
   } else {
     headless.push({ tete, until: performance.now() + RESPAWN_DELAY + 300 });   // la tête revient quand il réapparaît
+    armless.forEach(x => { if (x.av.bones.Tete === tete) x.until = Math.min(x.until, performance.now() + RESPAWN_DELAY + 300); });   // ses bras aussi
     remotes.forEach(r => { if (r.av.bones.Tete === tete) startRagdoll(r); });   // un autre joueur : il s'effondre
   }
   const e = { id, prop, root, drop: 0, head: true, born: performance.now() };
@@ -987,6 +997,98 @@ function popHead(tete, id) {
   addBleeder(tete.parent, tete.userData.rest || tete.position, 6, 30);   // le cou coule
   addBleeder(root, new THREE.Vector3(0, -r, 0), 8, 10);   // la tête goutte
   return e;
+}
+// ---------- Arracher le bras d'un autre joueur ----------
+// Comme pour la tête : une main tient son corps, l'autre attrape son bras, et on écarte les mains.
+// Le bras devient un objet qu'on garde en main ; le joueur ne peut plus se servir de cette main
+// jusqu'à ce qu'il meure ou que le bras repousse (15 s).
+const PULL_ARM = 0.4;                  // m d'écart en plus entre les deux mains
+const ARM_REGROW = 15000;              // ms
+const armless = [];                    // { av, a, side, me, until }
+function playerAv(v) { if (v === net.myId) return avatar; const r = remotes.get(v); return r ? r.av : null; }
+const sideBall = (av, side) => av.balls[side === 'G' ? 0 : 1];
+// distance de la main p au bras (épaule → coude → poignet → boule) d'un gorille
+function playerArmDistance(av, side, p) {
+  const a = av.arm[side];
+  if (!a.upper.visible) return Infinity;
+  const s = av.size || 1;
+  const pts = [a.upper, a.fore, a.hand].map(b => b.getWorldPosition(new THREE.Vector3()));
+  let best = sideBall(av, side).getWorldPosition(new THREE.Vector3()).distanceTo(p) - HAND_RADIUS * s;
+  for (let k = 0; k < 2; k++) {
+    _seg.set(pts[k], pts[k + 1]).closestPointToPoint(p, true, _cp);
+    best = Math.min(best, _cp.distanceTo(p) - 0.07 * s);
+  }
+  return best;
+}
+// le joueur v perd son bras : il devient un objet tout droit, comme ceux du mannequin
+function ripPlayerArm(v, side, id) {
+  const av = playerAv(v);
+  if (!av) return null;
+  const a = av.arm[side];
+  if (!a.upper.visible) return null;
+  const s = av.size || 1;
+  av.root.updateMatrixWorld(true);
+  const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
+  const dn = sideBall(av, side).getWorldPosition(new THREE.Vector3()).sub(shoulder);
+  if (dn.lengthSq() < 1e-6) dn.set(0, -1, 0);
+  dn.normalize();
+  // une copie du bras, tendue le long de +Y (même modèle que le mannequin)
+  const clone = a.upper.clone(true);
+  clone.position.set(0, 0, 0); clone.quaternion.identity();
+  clone.traverse(o => {
+    if (o.isMesh) o.frustumCulled = false;
+    if (o !== clone && o.isBone) o.quaternion.identity();
+    if (o.isGroup && !o.isBone) o.scale.set(1, 1, 1);   // pas d'étirement
+  });
+  const cf = clone.getObjectByName(a.fore.name), ch = clone.getObjectByName(a.hand.name);
+  if (cf) cf.position.copy(a.foreRest);
+  if (ch) ch.position.copy(a.handRest);
+  const prop = createProp(solids, [shoulder.x, shoulder.y, shoulder.z], 0,
+    { ...ARM_CFG, BALLS: ARM_CFG.BALLS.map(([x, y, z, r]) => [x, y * s, z, r * s]) });
+  prop.quat.setFromUnitVectors(Y_AXIS, dn);
+  const root = new THREE.Group();
+  root.scale.setScalar(AVATAR_SCALE * s);
+  root.add(clone);
+  scene.add(root);
+  a.upper.visible = false;             // il n'a plus ce bras
+  armless.push({ av, a, side, me: v === net.myId, until: performance.now() + ARM_REGROW });
+  const e = { id, prop, root, drop: 0, junk: true, born: performance.now() };
+  things.push(e);
+  placeThing(e);
+  bloodBurst(shoulder, 120);
+  addBleeder(a.upper.parent, a.upper.position.clone(), 5, 25);   // l'épaule coule
+  addBleeder(root, new THREE.Vector3(), 6, 10);                   // le bras goutte
+  if (v === net.myId) {                // c'est moi : grosse secousse dans la manette de ce côté
+    const i = handedness[0] === (side === 'D' ? 'right' : 'left') ? 0 : 1;
+    held[i] = null;
+    try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 250); } catch (err) { }
+  }
+  return e;
+}
+// ma main i n'a plus de bras ?
+function myArmGone(i) {
+  const side = handedness[i] === 'right' ? 'D' : 'G';
+  return armless.some(x => x.me && x.side === side);
+}
+function pullPlayerArm(i, h, now) {
+  const av = playerAv(h.v);
+  if (!av || !av.arm[h.side].upper.visible) { held[i] = null; return; }
+  const pull = handMeshes[i].position.clone().sub(handMeshes[1 - i].position).sub(h.start);
+  if (!holdsBody(i, h.v)) { if (pull.length() > 0.1) rumble(i, 0.15); return; }
+  const k = Math.min(1, pull.length() / PULL_ARM);
+  rumble(i, 0.1 + 0.9 * k * k);        // vibre de plus en plus fort
+  if (k < 1) return;
+  const e = ripPlayerArm(h.v, h.side, 'parm-' + (net.myId || 'solo') + '-' + (++headCount));
+  if (!e) { held[i] = null; return; }
+  grabThing(i, e);
+  bloodyHand(i); bloodyHand(1 - i);
+  held[i].trail.push({ t: now, p: e.prop.pos.clone() });
+  popFeedback(i);
+  net.send({ t: 'parm', v: h.v, s: h.side, id: e.id, p: r3(e.prop.pos), q: r3(e.prop.quat) });
+}
+function updateArmless() {
+  const now = performance.now();
+  for (let k = armless.length - 1; k >= 0; k--) if (now > armless[k].until) { armless[k].a.upper.visible = true; armless.splice(k, 1); }
 }
 // l'autre main (pas la main i) tient-elle le corps de la victime ?
 function holdsBody(i, v) {
@@ -1071,9 +1173,10 @@ function pullHead(i, h, now) {
 function updateHeads() {
   const now = performance.now();
   for (let k = headless.length - 1; k >= 0; k--) if (now > headless[k].until) { headless[k].tete.visible = true; headless.splice(k, 1); }
+  updateArmless();
   for (let k = things.length - 1; k >= 0; k--) {
     const e = things[k];
-    if (!e.head || e.prop.held || now - e.born < HEAD_LIFE) continue;
+    if (!(e.head || e.junk) || e.prop.held || now - e.born < HEAD_LIFE) continue;
     scene.remove(e.root); things.splice(k, 1); remoteHolder.delete(e.id);
   }
 }
@@ -1222,6 +1325,15 @@ function onNet(m) {
     remoteHolder.set(e.id, from);
     e.net = m;
     if (m.v === net.myId) loseMyHead();
+  } else if (m.t === 'parm') {
+    // quelqu'un a arraché le bras d'un joueur (peut-être le mien !)
+    if (typeof m.id !== 'string' || !/^parm-/.test(m.id) || findThing(m.id) || !/^[GD]$/.test(m.s) || !Array.isArray(m.p)) return;
+    const e = ripPlayerArm(m.v, m.s, m.id);
+    if (!e) return;
+    applyPose(e, m);
+    e.prop.held = true;
+    remoteHolder.set(e.id, from);
+    e.net = m;
   } else if (m.t === 'snap' || m.t === 'sync') {
     // en arrivant dans une salle, c'est l'état de la salle qui compte : les bras qu'elle a encore sont recollés
     if (m.t === 'snap' && Array.isArray(m.things)) {
@@ -1381,7 +1493,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 15;
+const GAME_VERSION = 16;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -1565,7 +1677,7 @@ if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0
 if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
-if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG });
+if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance });
   Object.defineProperty(window.dbg, 'deadUntil', { get: () => deadUntil }); Object.defineProperty(window.dbg, 'carriedBy', { get: () => carriedBy }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
@@ -1619,6 +1731,8 @@ function frame() {
   handLocal(0, handLocals[0]).multiplyScalar(playerSize); handLocal(1, handLocals[1]).multiplyScalar(playerSize);
   // sans tête : les manettes ne font plus rien (les mains restent contre le corps, le corps tombe tout seul)
   if (deadUntil) handLocals.forEach(h => h.copy(camera.position).multiplyScalar(playerSize));
+  // bras arraché : cette main ne touche plus rien
+  [0, 1].forEach(i => { if (myArmGone(i)) handLocals[i].copy(camera.position).multiplyScalar(playerSize); });
   const vyBefore = phys.S.velocity.y, wasGrounded = phys.S.grounded;
   const S = phys.step(dt, camera.position.clone().multiplyScalar(playerSize), handLocals);
   applyCarry(S, dt);                   // quelqu'un me porte : je suis sa main
