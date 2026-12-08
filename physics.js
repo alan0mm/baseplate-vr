@@ -32,9 +32,15 @@ export const CFG = {
   MAX_STEP: 0.06,       // le corps n'avance jamais de plus que ça d'un coup (anti-traversée)
   LEDGE_RELEASE: true,  // une main qui glisse au-delà du bord lâche
   CLIP_DRIVEN: true,    // l'élan ne pousse pas dans les obstacles
+  // idées reprises de GorillaLocomotion (Another Axiom, licence MIT) :
+  BODY_HISTORY: true,   // l'élan = comment le corps a VRAIMENT bougé sous les mains (pas ce que la main voulait)
+  LAUNCH_MIN: 0.3,      // m/s : en dessous, lâcher ne lance pas (pas de petite dérive)
+  UNSTICK_DIST: 1.0,    // main tirée à plus d'1 m de sa prise (à travers un mur…) → elle lâche
+  MAX_ARM: 1.5,         // une main ne s'éloigne jamais de plus de 1,5 m de la tête
 };
 // l'ancienne physique (avant les tests), pour comparer
-export const LEGACY = { ...CFG, MAX_STEP: 1e9, MAX_FALL: 1e9, LEDGE_RELEASE: false, CLIP_DRIVEN: false };
+export const LEGACY = { ...CFG, MAX_STEP: 1e9, MAX_FALL: 1e9, LEDGE_RELEASE: false, CLIP_DRIVEN: false,
+  BODY_HISTORY: false, LAUNCH_MIN: 0, UNSTICK_DIST: 1e9, MAX_ARM: 1e9 };
 
 // ---------- Collision boule ↔ boîte ----------
 const _q = new THREE.Vector3(), _d = new THREE.Vector3();
@@ -263,6 +269,11 @@ export function createPhysics(solids, cfg = CFG) {
   function step(dt, headLocal, handLocals) {
     dt = Math.min(dt, 1 / 30);
     const hands = S.hands;
+    // bras de longueur limitée : la main reste à MAX_ARM de la tête au plus
+    handLocals = handLocals.map(l => {
+      const d = l.distanceTo(headLocal);
+      return d > C.MAX_ARM ? headLocal.clone().lerp(l, C.MAX_ARM / d) : l;
+    });
     head.copy(headLocal).add(S.rig);
     const surfaceKind = (n, p) => {
       if (n.y >= C.FLOOR_MIN_UP) return p.y < head.y - 0.2 ? 'floor' : null;
@@ -305,7 +316,7 @@ export function createPhysics(solids, cfg = CFG) {
 
       if (h.anchored) {
         tmp.subVectors(h.world, h.anchor);
-        if (tmp.dot(h.normal) > 0.01 || (h.kind === 'floor' && lifting)) {
+        if (tmp.dot(h.normal) > 0.01 || (h.kind === 'floor' && lifting) || tmp.length() > C.UNSTICK_DIST) {
           h.anchored = false;
           if (h.kind === 'wall') S.wallJumps++;
         } else {
@@ -368,10 +379,13 @@ export function createPhysics(solids, cfg = CFG) {
     });
 
     const normals = [];
+    const actual = new THREE.Vector3();
     if (pushCount > 0) {
       push.divideScalar(pushCount);
       driven.divideScalar(pushCount);
+      const before = S.rig.clone();
       moveBody(push, headLocal, normals);
+      actual.subVectors(S.rig, before);            // ce que les mains ont vraiment fait bouger le corps
     }
 
     // 2. ENSUITE la vitesse du joueur
@@ -419,12 +433,14 @@ export function createPhysics(solids, cfg = CFG) {
 
     // 3. Élan : on pousse, on lâche, on est lancé.
     if (drivenCount > 0) {
-      S.history.push(driven.divideScalar(dt));
+      S.history.push((C.BODY_HISTORY ? actual : driven).divideScalar(dt));
       if (S.history.length > C.HISTORY) S.history.shift();
     } else if (S.history.length) {
       const launch = new THREE.Vector3();
       S.history.forEach(v => launch.add(v));
-      launch.divideScalar(S.history.length).multiplyScalar(C.JUMP_MULT);
+      launch.divideScalar(S.history.length);
+      if (launch.length() < C.LAUNCH_MIN) launch.set(0, 0, 0);   // geste trop lent : on ne lance pas
+      launch.multiplyScalar(C.JUMP_MULT);
       launch.add(S.velocity);
       if (launch.length() > C.MAX_SPEED) launch.setLength(C.MAX_SPEED);
       S.velocity.copy(launch);

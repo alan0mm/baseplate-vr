@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
@@ -29,7 +29,7 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=14';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=22';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
 import { LEVEL, DUMMY, KEYPAD, PORTALS, MAP2, solidOf } from './level.js?v=20'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=14';          // le multijoueur
@@ -434,6 +434,9 @@ function applyMyLook(look) {
   PCFG.RUN_MIN_SPEED = CFG.RUN_MIN_SPEED * playerSize;
   PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize;
   PCFG.MAX_STEP = CFG.MAX_STEP * playerSize;
+  PCFG.MAX_ARM = CFG.MAX_ARM * playerSize;
+  PCFG.UNSTICK_DIST = CFG.UNSTICK_DIST * playerSize;
+  PCFG.LAUNCH_MIN = CFG.LAUNCH_MIN * playerSize;
   handMeshes.forEach(m => m.scale.setScalar(playerSize));
   if (avatar) setLook(avatar, look, ME.color);
 }
@@ -1551,7 +1554,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 21;
+const GAME_VERSION = 22;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
