@@ -1,4 +1,4 @@
-﻿// La carte : chaque bloc = [cx, cy, cz, sx, sy, sz, couleur, couleur des lignes]  (centre, taille)
+// La carte : chaque bloc = [cx, cy, cz, sx, sy, sz, couleur, couleur des lignes]  (centre, taille)
 const WALL = ['#c8a77a', '#b08f62'], BOX = ['#d46a4a', '#b5543a'], STEP = ['#5f8fc9', '#4a77ad'],
   PLAT = ['#6aa85b', '#548c47'], TRUNK = ['#7a5232', '#634127'], LEAF = ['#3f8f3a', '#33772f'],
   ROCK = ['#9a9aa6', '#83838e'], GOLD = ['#e0b84a', '#c49d36'], PINK = ['#c86a9a', '#ad5683'];
@@ -163,6 +163,64 @@ add(1.8, 0.7, 8, 0.4, 1.4, 2, WALL);
   }
   pillar(cx, cz, 1, 7.6, 1, GOLD);                              // la pointe
 }
+
+// ================= MAP 2 : « LE TERRIER » (petite arène fermée, loin au sud) =================
+// Faite pour semer les GRANDS : fentes de 0,45 m et tunnels de 0,9 m de haut.
+// Un joueur normal (corps 0,36 m de large, 0,66 m de haut) passe ; un grand (0,58 m, 1,06 m) est bloqué.
+export const MAP2 = { x: 0, z: 320, size: 26 };
+export const SLIT = 0.45, TUNNEL_H = 0.9;
+{
+  const ox = MAP2.x, oz = MAP2.z, R = 12, H = 4;
+  const FLOOR = ['#5a4b6b', '#4b3e5a'], OUT = ['#3f3550', '#342b43'], HUT = ['#c8a77a', '#b08f62'],
+    DIV = ['#5f8fc9', '#4a77ad'], TUB = ['#d46a4a', '#b5543a'], POST = ['#6aa85b', '#548c47'];
+  // mur entre deux points (sur x ou sur z), de y0 à y1
+  const wallX = (x0, x1, z, y0, y1, c, t = 0.3) => add(ox + (x0 + x1) / 2, (y0 + y1) / 2, oz + z, x1 - x0, y1 - y0, t, c);
+  const wallZ = (z0, z1, x, y0, y1, c, t = 0.3) => add(ox + x, (y0 + y1) / 2, oz + (z0 + z1) / 2, t, y1 - y0, z1 - z0, c);
+  const s = SLIT / 2;
+
+  add(ox, -0.5, oz, MAP2.size, 1, MAP2.size, FLOOR);                        // le sol
+  wallX(-R, R, -R, 0, H, OUT, 0.4); wallX(-R, R, R, 0, H, OUT, 0.4);         // les murs du tour
+  wallZ(-R, R, -R, 0, H, OUT, 0.4); wallZ(-R, R, R, 0, H, OUT, 0.4);
+
+  // la cabane du centre (6 x 6) : une porte pour tout le monde, 2 fentes et un trou bas pour les petits
+  const C = 3, HH = 2.4;
+  wallX(-C, -0.7, C, 0, HH, HUT); wallX(0.7, C, C, 0, HH, HUT);              // sud : porte de 1,4 m
+  wallX(-C, -s, -C, 0, HH, HUT); wallX(s, C, -C, 0, HH, HUT);                // nord : fente
+  wallZ(-C, -s, C, 0, HH, HUT); wallZ(s, C, C, 0, HH, HUT);                  // est : fente
+  wallZ(-C, -0.5, -C, 0, HH, HUT); wallZ(0.5, C, -C, 0, HH, HUT);            // ouest : trou bas…
+  wallZ(-0.5, 0.5, -C, TUNNEL_H, HH, HUT);                                   // …sous ce morceau de mur
+  slab(ox, HH + 0.3, oz, 2 * C + 0.4, 2 * C + 0.4, HUT, 0.3);               // le toit (on peut monter dessus)
+  pillar(ox - C - 0.6, oz + 2.2, 1, 1.3, 1, TUB);                            // une marche pour grimper au toit
+
+  // deux longs murs avec une fente au milieu : le grand doit faire le tour
+  [-7.5, 7.5].forEach(x => { wallZ(-5, -s, x, 0, 3, DIV); wallZ(s, 5, x, 0, 3, DIV); });
+  wallX(-4, -s, -7.5, 0, 3, DIV); wallX(s, 4, -7.5, 0, 3, DIV);
+
+  // tunnels bas (4 m de long, 1 m de large, 0,9 m de haut) : il faut se baisser
+  const tunnelX = (x0, x1, z) => {
+    wallX(x0, x1, z - 0.65, 0, TUNNEL_H, TUB); wallX(x0, x1, z + 0.65, 0, TUNNEL_H, TUB);
+    add(ox + (x0 + x1) / 2, TUNNEL_H + 0.15, oz + z, x1 - x0, 0.3, 1.6, TUB);
+  };
+  tunnelX(-10, -6, 9);
+  tunnelX(6, 10, -9.5);
+
+  // forêts de poteaux : 0,45 m entre deux poteaux, on se faufile
+  const posts = (cx, cz) => { for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) pillar(ox + cx + i * 1.05, oz + cz + j * 1.05, 0.6, 2.5, 0.6, POST); };
+  posts(-9, -9);
+  posts(9, 8.5);
+}
+
+// ---------- Les portails : on y entre avec la tête → on arrive à « to » ----------
+// x, z = centre du portail ; w = largeur ; h = hauteur ; il est tourné vers le sud (+z)
+export const PORTALS = [
+  { x: 4, z: 5, w: 2, h: 2.6, to: [MAP2.x, 0, MAP2.z + 8.5], label: 'LE TERRIER', color: '#e8590c' },
+  { x: MAP2.x, z: MAP2.z + 11.2, w: 2, h: 2.6, to: [4, 0, 2.6], label: 'LOBBY', color: '#7048e8' },
+];
+PORTALS.forEach(p => {
+  add(p.x - p.w / 2 - 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, GOLD);              // montants
+  add(p.x + p.w / 2 + 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, GOLD);
+  add(p.x, p.h + 0.2, p.z, p.w + 0.8, 0.4, 0.4, GOLD);                       // linteau
+});
 
 // ---------- Le mannequin (un gorille debout dans le lobby, qu'on peut attraper) ----------
 // pos = point au sol sous lui ; yaw = vers où il regarde (ici vers le point de départ)
