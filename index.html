@@ -492,6 +492,39 @@ function popFeedback(i) {
   try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.8, 90); } catch (e) { /* pas de vibration */ }
 }
 
+// petit bruit de pas quand une main touche le sol (hauteur au hasard entre 0,85 et 1,15)
+let stepBuf = null;
+const wasTouching = [false, false], lastStep = [0, 0];
+function stepSound(i) {
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    if (!stepBuf) {                    // un « toc » sourd : bruit filtré qui s'éteint vite
+      const sr = audioCtx.sampleRate, n = Math.floor(sr * 0.09);
+      stepBuf = audioCtx.createBuffer(1, n, sr);
+      const d = stepBuf.getChannelData(0);
+      let lp = 0;
+      for (let k = 0; k < n; k++) {
+        const t = k / sr, env = Math.exp(-t * 55);
+        lp += 0.25 * ((Math.random() * 2 - 1) - lp);
+        d[k] = env * (0.7 * lp + 0.5 * Math.sin(2 * Math.PI * 140 * t));
+      }
+    }
+    const s = audioCtx.createBufferSource(), g = audioCtx.createGain();
+    s.buffer = stepBuf;
+    s.playbackRate.value = 0.85 + Math.random() * 0.3;
+    g.gain.value = 0.6;
+    s.connect(g).connect(audioCtx.destination);
+    s.start();
+  } catch (e) { /* pas de son, tant pis */ }
+}
+function updateSteps(S, now) {
+  S.hands.forEach((h, i) => {
+    if (h.touching && !wasTouching[i] && now - lastStep[i] > 0.1) { stepSound(i); lastStep[i] = now; }
+    wasTouching[i] = h.touching;
+  });
+}
+
 // arrache le bras : la boule d'épaule reste sur le torse, le bras devient un objet tout droit
 function ripArm(a, target) {
   restArm(a);
@@ -1209,6 +1242,7 @@ renderer.setAnimationLoop(() => {
   const S = phys.step(dt, camera.position.clone().multiplyScalar(playerSize), handLocals);
   rig.position.copy(S.rig);
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
+  updateSteps(S, clock.elapsedTime);
   if (demo && GRAB_DEMO && !frozen) grabDemoEvents(demoT);
   if (demo && RIP_DEMO && !frozen && dummyRoot) ripDemoEvents(demoT);
   if (demo && (BEHEAD_DEMO || RIP_DEMO) && !frozen && dummyRoot) bodyDemoEvents(demoT);
