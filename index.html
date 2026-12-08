@@ -23,10 +23,10 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=10';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=11';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=10'; // la carte, le mannequin, l'ordinateur
-import { createNet } from './net.js?v=10';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=11'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=11';          // le multijoueur
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -568,6 +568,12 @@ function tryGrab(i) {
   if (held[i]) releaseGrab(i);
   if (ME.look === 'big' && tryGrabHead(i)) return true;   // le grand gorille rouge attrape les têtes
   const hp = handMeshes[i].position;
+  if (ME.look === 'big') {             // il peut aussi tenir un autre joueur par le corps (pour lui arracher la tête)
+    for (const [id, r] of remotes) {
+      const c = r.av.bones.Torse.getWorldPosition(new THREE.Vector3());
+      if (c.distanceTo(hp) - 0.25 * r.av.size <= HAND_RADIUS * playerSize + GRAB_REACH) { held[i] = { type: 'body', v: id }; return true; }
+    }
+  }
   let best = null, bestD = HAND_RADIUS + GRAB_REACH;
   for (const e of things) { const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
   if (dummyRoot) {
@@ -594,7 +600,7 @@ function releaseGrab(i) {
   const h = held[i];
   if (!h) return;
   held[i] = null;
-  if (h.type === 'head') return;       // lâché avant d'avoir arraché : rien ne se passe
+  if (h.type === 'head' || h.type === 'body') return;   // lâché avant d'avoir arraché : rien ne se passe
   if (h.type === 'arm') { if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
   if (h.trail.length >= 2) {
@@ -622,6 +628,11 @@ function updatePulls(now) {
     if (!h || h.type !== 'arm') return;
     if (!h.a.attached) { held[i] = null; return; }
     const target = handMeshes[i].position.clone().add(h.off);
+    if (!holdsBody(i, 'dummy')) {      // personne ne tient le corps : le bras s'étire mais ne s'arrache pas
+      const sh = h.a.upper.getWorldPosition(new THREE.Vector3());
+      const d = target.clone().sub(sh), max = ARM_LEN + RIP_EXTRA - 0.01;
+      if (d.length() > max) target.copy(sh).addScaledVector(d.normalize(), max);
+    }
     if (pullArm(h.a, target)) {
       const e = ripArm(h.a, target);
       grabThing(i, e);                 // il reste dans la main
@@ -688,6 +699,13 @@ function popHead(tete, id) {
   placeThing(e);
   return e;
 }
+// l'autre main (pas la main i) tient-elle le corps de la victime ?
+function holdsBody(i, v) {
+  const h = held[1 - i];
+  if (!h) return false;
+  if (v === 'dummy') return h.type === 'prop' && h.e.id === 'dummy';
+  return h.type === 'body' && h.v === v;
+}
 function loseMyHead() {                // c'est moi qui me fais décapiter : je repars au départ
   phys.respawn();
   [0, 1].forEach(i => { held[i] = null; try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 300); } catch (e) { } });
@@ -695,6 +713,7 @@ function loseMyHead() {                // c'est moi qui me fais décapiter : je 
 function pullHead(i, h, now) {
   const t = victimTete(h.v);
   if (!t || !t.visible) { held[i] = null; return; }
+  if (!holdsBody(i, h.v)) return;      // il faut tenir le corps avec l'autre main
   if (handMeshes[i].position.distanceTo(h.start) < PULL_HEAD) return;
   const e = popHead(t, 'head-' + (net.myId || 'solo') + '-' + (++headCount));
   grabThing(i, e);
@@ -1044,6 +1063,7 @@ function demoPose(t) {
   if (RIP_DEMO) ripDemoPose(t);
   if (TYPE_DEMO) typeDemoPose(t);
   if (BEHEAD_DEMO) beheadDemoPose(t);
+  if ((BEHEAD_DEMO || RIP_DEMO) && dummyRoot && !NOBODY) bodyDemoPose();
   grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const cam = new URLSearchParams(location.search).get('cam');   // ?cam=x,y,z,visée x,y,z
   if (cam) { const c = cam.split(',').map(Number); demoCam.position.set(c[0], c[1], c[2]); demoCam.lookAt(c[3], c[4], c[5]); }
@@ -1117,6 +1137,21 @@ function beheadDemoEvents(t) {
   if (bhState === 1 && !dummyTete.visible) { console.log('démo : tête arrachée à t =', t.toFixed(3)); bhState = 2; }
   if (bhState >= 1 && bhState < 3 && t >= 1.9) { releaseGrab(1); bhState = 3; }
 }
+// la main gauche tient le corps du mannequin (sans ça, on ne peut rien arracher) ; &nobody pour essayer sans
+const NOBODY = DEMO && new URLSearchParams(location.search).has('nobody');
+let bodyPt = null, bodyState = 0;
+function bodyDemoPose() {
+  if (!bodyPt) {
+    placeThing(things[0]);
+    const toPlayer = rig.position.clone().sub(dummy.pos).setY(0).normalize();
+    bodyPt = dummy.pos.clone().add(new THREE.Vector3(0, 0.2, 0)).addScaledVector(toPlayer, 0.2);
+  }
+  grips[0].position.copy(bodyPt).sub(rig.position).divideScalar(playerSize);
+  grips[0].quaternion.identity();
+}
+function bodyDemoEvents(t) {
+  if (bodyState === 0 && t >= 0.4 && !NOBODY) { console.log('démo : tient le corps =', tryGrab(0)); bodyState = 1; }
+}
 let ripPlan = null, ripState = 0;
 // ?demo&spawn=x,z : démarrer ailleurs (pour voir deux joueurs côte à côte)
 const SPAWN = DEMO && new URLSearchParams(location.search).get('spawn');
@@ -1176,6 +1211,7 @@ renderer.setAnimationLoop(() => {
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
   if (demo && GRAB_DEMO && !frozen) grabDemoEvents(demoT);
   if (demo && RIP_DEMO && !frozen && dummyRoot) ripDemoEvents(demoT);
+  if (demo && (BEHEAD_DEMO || RIP_DEMO) && !frozen && dummyRoot) bodyDemoEvents(demoT);
   if (demo && BEHEAD_DEMO && !frozen && dummyRoot) beheadDemoEvents(demoT);
   const now = demo && DET ? demoT : clock.elapsedTime;
   updateHeld(now);
