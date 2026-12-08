@@ -20,13 +20,14 @@ export const CFG = {
   CEILING_MAX: 0.3,     // tournée vers le bas au-delà de ça = plafond (aucune prise)
   WALL_GRIP_TIME: 1.0,  // prise totale aux murs (s) avant de devoir retoucher le sol
   WALL_STEP: 0.1,       // le compteur de mur avance par pas de 0,1 s
-  WALL_JUMP_COST: 0.05, // chaque saut de mur enlève 0,05 s
+  WALL_JUMP_COST: 0.1,  // chaque saut de mur enlève 0,1 s au compteur (1 s → 0,9 → 0,8…)
   SLIDE_TIME: 0.2,      // la glisse dure 0,2 s…
   SLIDE_DECAY: 1.0,     // …pendant laquelle elle ralentit à peine
   STOP_DECAY: 20.0,     // puis la friction revient très vite
   RUN_CARRY: true,      // en courant (mains qui alternent), on garde l'élan en retouchant le sol
   RUN_MIN_SPEED: 1.5,   // m/s : en dessous, poser la main arrête net comme avant
   SLIDE_MIN_SPEED: 12.0,// bras plus rapide que ça en touchant le sol → on glisse
+  NO_SLIDE_SPEED: 2.0,  // main posée au sol à moins de 2 m/s (par rapport au corps) → elle tient, jamais de glisse
   LIFT_SPEED: 0.2,      // main qui remonte plus vite que ça → elle lâche le sol
   MAX_STEP: 0.06,       // le corps n'avance jamais de plus que ça d'un coup (anti-traversée)
   LEDGE_RELEASE: true,  // une main qui glisse au-delà du bord lâche
@@ -334,7 +335,8 @@ export function createPhysics(solids, cfg = CFG) {
 
           const along = handVel.clone().addScaledVector(h.normal, -handVel.dot(h.normal));
           const fast = along.length() > C.SLIDE_MIN_SPEED;
-          const gripFloor = kind === 'floor' && !fast && !lifting;
+          const slow = handVel.length() < C.NO_SLIDE_SPEED;     // h.vel = vitesse de la main par rapport au corps
+          const gripFloor = kind === 'floor' && (slow || (!fast && !lifting));
           const gripWall = kind === 'wall' && S.wallCounter < wallLimit() - 1e-6;
 
           if (gripFloor || gripWall) {
@@ -345,7 +347,8 @@ export function createPhysics(solids, cfg = CFG) {
             if (kind === 'wall') S.velocity.set(0, 0, 0);
             else if (!wasTouching) {
               // course : la main qui retape le sol garde l'élan (sinon chaque pas freinerait net)
-              const run = C.RUN_CARRY && Math.hypot(S.velocity.x, S.velocity.z) > C.RUN_MIN_SPEED;
+              // …mais seulement si la main tape vite (≥ 2 m/s) : une main posée doucement arrête le corps, pas de glisse
+              const run = C.RUN_CARRY && Math.hypot(S.velocity.x, S.velocity.z) > C.RUN_MIN_SPEED && !slow;
               if (run) { S.velocity.y = 0; S.slideLeft = C.SLIDE_TIME; }
               else { S.velocity.set(0, 0, 0); S.slideLeft = 0; }
             }

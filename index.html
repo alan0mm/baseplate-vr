@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <title>Baseplate VR</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
@@ -26,10 +29,10 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=13';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=14';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=13'; // la carte, le mannequin, l'ordinateur
-import { createNet } from './net.js?v=13';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=14'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=14';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
 const PX = "'Press Start 2P', monospace";
@@ -378,6 +381,7 @@ function applyMyLook(look) {
   PCFG.HAND_RADIUS = CFG.HAND_RADIUS * playerSize;
   PCFG.SLIDE_MIN_SPEED = CFG.SLIDE_MIN_SPEED * playerSize;
   PCFG.LIFT_SPEED = CFG.LIFT_SPEED * playerSize;
+  PCFG.NO_SLIDE_SPEED = CFG.NO_SLIDE_SPEED * playerSize;
   PCFG.RUN_MIN_SPEED = CFG.RUN_MIN_SPEED * playerSize;
   PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize;
   PCFG.MAX_STEP = CFG.MAX_STEP * playerSize;
@@ -1286,11 +1290,15 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
+const GAME_VERSION = 14;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
   g.fillStyle = '#8fd3ff'; g.font = `18px ${PX}`; g.textAlign = 'left'; g.textBaseline = 'top';
   g.fillText('SALLE MULTIJOUEUR', 20, 18);
+  g.fillStyle = '#556'; g.font = `11px ${PX}`; g.textAlign = 'right';
+  g.fillText('v' + GAME_VERSION, 492, 22);     // pour voir si le casque a bien la dernière version
+  g.textAlign = 'left';
   g.fillStyle = '#fff'; g.font = `40px ${PX}`;
   g.fillText('CODE ' + (typed || '') + (typed.length < CODE_MAX ? '_' : ''), 20, 62);
   g.font = `13px ${PX}`;

@@ -5,8 +5,8 @@
 </head><body><h3>Tests physique : ancienne vs nouvelle (joueur) + mannequin</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=13';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=13';
+import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=14';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=14';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);
@@ -122,7 +122,7 @@ test('Course : gain grâce à l\'élan gardé (%)', '> 20', cfg => {
 // le grand gorille (OPTION 2, x1,6) : tout grandit comme dans le jeu (applyMyLook)
 const BIG = 1.6;
 const bigCfg = cfg => ({ ...cfg, HEAD_RADIUS: cfg.HEAD_RADIUS * BIG, BODY_RADIUS: cfg.BODY_RADIUS * BIG, BODY_DROP: cfg.BODY_DROP * BIG,
-  HAND_RADIUS: cfg.HAND_RADIUS * BIG, SLIDE_MIN_SPEED: cfg.SLIDE_MIN_SPEED * BIG, LIFT_SPEED: cfg.LIFT_SPEED * BIG,
+  HAND_RADIUS: cfg.HAND_RADIUS * BIG, SLIDE_MIN_SPEED: cfg.SLIDE_MIN_SPEED * BIG, LIFT_SPEED: cfg.LIFT_SPEED * BIG, NO_SLIDE_SPEED: cfg.NO_SLIDE_SPEED * BIG,
   RUN_MIN_SPEED: cfg.RUN_MIN_SPEED * BIG, MAX_SPEED: cfg.MAX_SPEED * BIG, MAX_STEP: cfg.MAX_STEP * BIG });
 const bigInput = fn => (t, P) => { const r = fn(t, { ...P, base: P.base / BIG }); return { head: HEAD.clone().multiplyScalar(BIG), hands: r.hands.map(h => h.clone().multiplyScalar(BIG)) }; };
 const bigSettle = (P, x, z) => { P.S.rig.set(x, 0, z); for (let i = 0; i < 400; i++) P.step(1 / 72, HEAD.clone().multiplyScalar(BIG), REST.map(h => h.clone().multiplyScalar(BIG))); P.base = P.S.rig.y; };
@@ -137,6 +137,20 @@ test('Grand : course, mains qui glissent (%)', '< 10', cfg => {
   sim(C, { time: 3, setup: P => bigSettle(P, 20, 20), input: bigInput(run), probe: (t, P) => { if (P.S.hands.some(h => h.touching)) { n++; if (P.S.slideLeft > 0 && !P.S.hands.some(h => h.anchored)) slid++; } } });
   return n ? Math.round(slid / n * 100) : 0;
 }, v => v < 10);
+test('Glisse à 5 m/s, main posée doucement : glisse encore (cm)', '< 15', cfg => {
+  let x0 = null;
+  const P = sim(cfg, { time: 1, setup: P => { settled(P, 20, 0, 20); P.S.velocity.set(5, 0, 0); },
+    // la main descend doucement (1 m/s par rapport au corps) jusqu'au sol
+    input: (t, P) => ({ hands: [V(-0.25, Math.max(-P.base + 0.05, -P.base + 0.35 - t), -0.3), REST[1]] }),
+    probe: (t, P) => { if (x0 === null && P.S.hands[0].touching) x0 = P.S.rig.x; } });
+  return x0 === null ? 999 : Math.round((P.S.rig.x - x0) * 100);
+}, v => v < 15);
+test('Mur : prise après 3 sauts muraux (s)', '0,7', cfg => {
+  const P = createPhysics(solids, cfg);
+  P.S.wallJumps = 3;
+  // la limite de prise = 1 s − 3 × 0,1 s
+  return +(Math.max(0, cfg.WALL_GRIP_TIME - P.S.wallJumps * cfg.WALL_JUMP_COST)).toFixed(2);
+}, v => Math.abs(v - 0.7) < 1e-6);
 test('Marche à 30 i/s : distance (m)', '> 3', cfg => {
   const P = sim(cfg, { dt: 1 / 30, time: 4, setup: P => settled(P, 20, 0, 20), input: stroke });
   return -(P.S.rig.z - 20);
