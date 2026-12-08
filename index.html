@@ -696,8 +696,8 @@ function updateWind(speed) {           // le vent monte avec la vitesse
       s.connect(f).connect(g).connect(audioCtx.destination); s.start();
       wind = { f, g };
     }
-    const t = audioCtx.currentTime, k = THREE.MathUtils.clamp((speed - 3) / 9, 0, 1);
-    wind.g.gain.setTargetAtTime(0.22 * k, t, 0.15);
+    const t = audioCtx.currentTime, k = THREE.MathUtils.clamp((speed - 10) / 5, 0, 1);   // seulement à partir de 10 m/s
+    wind.g.gain.setTargetAtTime(0.04 * k, t, 0.15);                                   // et très doux
     wind.f.frequency.setTargetAtTime(250 + speed * 90, t, 0.15);
   } catch (e) { }
 }
@@ -1493,7 +1493,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 16;
+const GAME_VERSION = 17;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
