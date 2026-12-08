@@ -1736,11 +1736,21 @@ function updateAmbience(now) {
     }
   } catch (e) { /* pas de son */ }
 }
+// infecté (chat) : un peu plus rapide, et 1,5 s de prise aux murs au lieu d'1 s
+// (le compteur de mur ne se recharge toujours qu'en retouchant le sol, pas en sautant du mur)
+const IT_SPEED = 1.12, IT_WALL_GRIP = 1.5;
+function applyItBoost() {
+  const boost = iAmIt();
+  PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1);
+  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1);
+  PCFG.WALL_GRIP_TIME = boost ? IT_WALL_GRIP : CFG.WALL_GRIP_TIME;
+}
 function updateTag(now, dt) {
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
   checkMyTags(now);
+  applyItBoost();
   updateToast(now);
   updateSparks(dt);
 }
@@ -1877,16 +1887,34 @@ function modeTexture(lines, bg) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-[['MODE MONSTER', ['BE THE', 'MONSTER'], '#c92a2a', -0.21], ['MODE INFECTION', ['INFEC-', 'TION'], '#e8590c', 0.21]].forEach(([label, lines, bg, dx]) => {
-  const geo = new THREE.BoxGeometry(0.38, 0.04, 0.5);
+// un pupitre penché à 45° vers le joueur (posé sur le bureau), les 2 boutons l'un au-dessus de l'autre
+const SLANT = Math.PI / 4, PANEL_W = 0.5, PANEL_L = 0.72;
+const modePanel = new THREE.Group();
+modePanel.position.set(MODE_DESK.x, MODE_DESK.top + Math.sin(SLANT) * PANEL_L / 2 + 0.02, MODE_DESK.z - 0.05);
+modePanel.rotation.x = SLANT;                          // le dessus regarde vers le joueur (+z) et vers le haut
+scene.add(modePanel);
+const panelBoard = new THREE.Mesh(new THREE.BoxGeometry(PANEL_W, 0.03, PANEL_L), new THREE.MeshStandardMaterial({ color: 0x3b3b46 }));
+panelBoard.castShadow = panelBoard.receiveShadow = true;
+modePanel.add(panelBoard);
+const BTN_W = 0.42, BTN_L = 0.3, BTN_Y = 0.035;
+// le bouton du haut (plus loin sur la pente) : BE THE MONSTER ; celui du bas : INFECTION
+[['MODE MONSTER', ['BE THE', 'MONSTER'], '#c92a2a', -0.17], ['MODE INFECTION', ['INFECTION'], '#e8590c', 0.17]].forEach(([label, lines, bg, dz]) => {
+  const geo = new THREE.BoxGeometry(BTN_W, 0.04, BTN_L);
   const uv = geo.attributes.uv;
   for (let i = 0; i < 24; i++) if (Math.floor(i / 4) !== 2) uv.setXY(i, 0.5, 0.05);
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: modeTexture(lines, bg) }));
-  const x = MODE_DESK.x + dx, z = MODE_DESK.z;
-  mesh.position.set(x, KEYPAD.top + 0.02, z);
-  scene.add(mesh);
-  keys.push({ label, x, z, mesh, down: 0, hw: 0.19, hd: 0.25 });
+  mesh.position.set(0, BTN_Y, dz);
+  modePanel.add(mesh);
+  keys.push({ label, mesh, down: 0, slant: true });
 });
+modePanel.updateMatrixWorld(true);
+// une main appuie sur un bouton du pupitre : on regarde la main « dans le repère du bouton »
+const _kl = new THREE.Vector3();
+function slantHit(k, p) {
+  k.mesh.worldToLocal(_kl.copy(p));
+  const reach = HAND_RADIUS * playerSize + 0.04;
+  return Math.abs(_kl.x) < BTN_W / 2 && Math.abs(_kl.z) < BTN_L / 2 && _kl.y < 0.02 + reach && _kl.y > -0.08;
+}
 // l'écran, derrière le clavier
 const screenCanvas = document.createElement('canvas');
 screenCanvas.width = 512; screenCanvas.height = 256;
@@ -1901,7 +1929,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 25;
+const GAME_VERSION = 26;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -1988,9 +2016,9 @@ const handKey = [null, null], handKeyTime = [0, 0];
 function updateKeypad(now) {
   handMeshes.forEach((m, i) => {
     const p = m.position;
-    let hit = null;
-    if (p.y < KEYPAD.top + HAND_RADIUS * playerSize + 0.05 && p.y > KEYPAD.top - 0.05)
-      hit = keys.find(k => k.mesh.visible && Math.abs(p.x - k.x) < (k.hw || KEY_STEP / 2) && Math.abs(p.z - k.z) < (k.hd || KEY_STEP / 2)) || null;
+    let hit = keys.find(k => k.slant && k.mesh.visible && slantHit(k, p)) || null;   // le pupitre penché
+    if (!hit && p.y < KEYPAD.top + HAND_RADIUS * playerSize + 0.05 && p.y > KEYPAD.top - 0.05)
+      hit = keys.find(k => !k.slant && k.mesh.visible && Math.abs(p.x - k.x) < KEY_STEP / 2 && Math.abs(p.z - k.z) < KEY_STEP / 2) || null;
     if (hit && hit !== handKey[i] && now - handKeyTime[i] > 0.15) {
       pressKey(hit.label);
       hit.down = now;
@@ -1999,7 +2027,11 @@ function updateKeypad(now) {
     }
     handKey[i] = hit;
   });
-  keys.forEach(k => { k.mesh.position.y = KEYPAD.top + (now - k.down < 0.15 ? 0.005 : 0.02); });
+  keys.forEach(k => {
+    const pressed = now - k.down < 0.15;
+    if (k.slant) k.mesh.position.y = pressed ? BTN_Y - 0.015 : BTN_Y;     // s'enfonce dans le pupitre
+    else k.mesh.position.y = KEYPAD.top + (pressed ? 0.005 : 0.02);
+  });
 }
 // ?room=1234 : rejoindre directement une salle (pratique pour tester)
 const ROOM_PARAM = new URLSearchParams(location.search).get('room');
