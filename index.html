@@ -166,7 +166,7 @@ const FOREARM_TWIST = 0.5;  // part de la rotation du poignet reprise par l'avan
 
 let avatar = null;            // le gorille du joueur
 let gorillaTemplate = null;   // une copie intacte du modèle, pour les autres joueurs
-new GLTFLoader().load('gorille.glb?v=18', gltf => {      // ?v= : le casque recharge le nouveau modèle
+new GLTFLoader().load('gorille.glb?v=19', gltf => {      // ?v= : le casque recharge le nouveau modèle
   gorillaTemplate = cloneModel(gltf.scene);
   buildDummy(cloneModel(gltf.scene));                 // une copie intacte pour le mannequin
   avatar = makeGorilla(gltf.scene, { hideHead: true, color: ME.color });
@@ -1544,7 +1544,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 18;
+const GAME_VERSION = 19;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
