@@ -90,6 +90,80 @@ add(1.8, 0.7, 8, 0.4, 1.4, 2, WALL);
   pillar(cx + 3 + 1.5, cz, 3, h, 3, PLAT);
 }
 
+// ---------- Mur d'escalade (nord-ouest) : 14 m de haut, des prises en zigzag ----------
+// les murs ne retiennent qu'1 seconde : il faut monter de prise en prise (le dessus des prises porte)
+{
+  const cx = -28, cz = -28, h = 14;
+  add(cx, h / 2, cz, 10, h, 1, ROCK);
+  const face = cz + 0.5;                                     // le côté qui regarde le lobby
+  const xs = [-1.5, 0.5, 2.5, 0.5, -1.5, -3.0, -1.0, 1.0, 3.0, 1.0];
+  xs.forEach((x, i) => slab(cx + x, 1.3 * (i + 1), face + 0.3, 0.8, 0.6, i % 2 ? BOX : STEP, 0.25));
+  slab(cx, h + 0.3, cz - 1, 10, 3, PLAT, 0.3);              // le sommet
+  add(cx + 4, h + 1.8, cz - 2, 0.15, 3, 0.15, ROCK);         // drapeau
+  add(cx + 4.6, h + 2.9, cz - 2, 1.2, 0.7, 0.05, GOLD);
+}
+
+// ---------- Labyrinthe (nord-est) : 8 x 8 cases de 2 m, toujours le même, trésor doré à la sortie ----------
+{
+  const N = 8, S = 2, ox = 22, oz = -36, h = 2.4, t = 0.4;   // coin nord-ouest en (ox, oz)
+  // labyrinthe parfait tiré une fois pour toutes (graine fixe : tout le monde a le même)
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const right = [...Array(N)].map(() => Array(N).fill(true));   // mur à droite de la case
+  const down = [...Array(N)].map(() => Array(N).fill(true));    // mur sous la case
+  const seen = [...Array(N)].map(() => Array(N).fill(false));
+  const stack = [[0, N - 1]];
+  seen[N - 1][0] = true;
+  while (stack.length) {
+    const [x, z] = stack[stack.length - 1];
+    const next = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => [x + dx, z + dz])
+      .filter(([a, b]) => a >= 0 && b >= 0 && a < N && b < N && !seen[b][a]);
+    if (!next.length) { stack.pop(); continue; }
+    const [nx, nz] = next[Math.floor(rnd() * next.length)];
+    if (nx > x) right[z][x] = false; else if (nx < x) right[z][nx] = false;
+    else if (nz > z) down[z][x] = false; else down[nz][x] = false;
+    seen[nz][nx] = true;
+    stack.push([nx, nz]);
+  }
+  const W = PINK;
+  for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
+    const px = ox + x * S, pz = oz + z * S;
+    if (right[z][x] && x < N - 1) add(px + S, h / 2, pz + S / 2, t, h, S + t, W);
+    if (down[z][x] && z < N - 1) add(px + S / 2, h / 2, pz + S, S + t, h, t, W);
+  }
+  // le tour, avec une entrée au sud-ouest et une sortie au nord-est
+  add(ox + N * S / 2 + S / 2, h / 2, oz, (N - 1) * S + t, h, t, W);            // nord (ouvert à l'est)
+  add(ox + N * S / 2 - S / 2, h / 2, oz + N * S, (N - 1) * S + t, h, t, W);    // sud (ouvert à l'ouest)
+  add(ox, h / 2, oz + N * S / 2, t, h, N * S + t, W);                          // ouest
+  add(ox + N * S, h / 2, oz + N * S / 2, t, h, N * S + t, W);                  // est
+  pillar(ox + N * S - S / 2, oz - 2, 2, 0.6, 2, GOLD);                         // le trésor à la sortie
+}
+
+// ---------- Îles du ciel (à l'est, depuis le haut de la tour) : de plus en plus haut et loin ----------
+{
+  let x = 30.75, top = 13.6, z = 0;     // la 1re île est à 1,4 m du bord de la tour (x = 32)
+  const gaps = [1.4, 1.6, 1.8, 2.0, 2.0, 2.2, 2.4, 2.6];
+  gaps.forEach((g, i) => {
+    x += 2.5 + g;
+    top += 0.6;
+    z += i % 2 ? 2 : -2;
+    slab(x, top, z, 2.5, 2.5, i % 2 ? LEAF : PLAT, 0.5);
+  });
+  slab(x + 6, top + 0.6, z, 6, 6, GOLD, 0.6);                 // la grande île d'arrivée
+  add(x + 6, top + 2.1, z - 2.5, 0.15, 3, 0.15, ROCK);
+  add(x + 6.6, top + 3.2, z - 2.5, 1.2, 0.7, 0.05, BOX);
+}
+
+// ---------- Pyramide (sud-est) : 7 étages d'1 m, de plus en plus petits ----------
+{
+  const cx = 36, cz = 36;
+  for (let i = 0; i < 7; i++) {
+    const s = 14 - i * 2;
+    pillar(cx, cz, s, i + 1, s, i % 2 ? STEP : ROCK);
+  }
+  pillar(cx, cz, 1, 7.6, 1, GOLD);                              // la pointe
+}
+
 // ---------- Le mannequin (un gorille debout dans le lobby, qu'on peut attraper) ----------
 // pos = point au sol sous lui ; yaw = vers où il regarde (ici vers le point de départ)
 export const DUMMY = { pos: [1.5, 0, -2.5], yaw: Math.atan2(-1.5, 2.5) };

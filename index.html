@@ -17,25 +17,27 @@
 </script>
 </head>
 <body>
-<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout. Zones : parcours au nord, tour à l'est, forêt à l'ouest, cheminée au sud. Dans le lobby, attrape le mannequin avec la gâchette (tire fort sur un bras pour l'arracher). Multijoueur : tape un code sur l'ordinateur du lobby avec tes mains, puis OK ; tes potes entrent le même code.</div>
+<div id="info">Baseplate VR : appuie sur « ENTER VR ». Pose les mains au sol et pousse pour avancer, frappe pour sauter. Les murs te retiennent 1 seconde au total jusqu'à ce que tu retouches le sol. Les plafonds pas du tout. Zones : parcours au nord, tour à l'est (puis les îles du ciel depuis son sommet), forêt à l'ouest, cheminée au sud, mur d'escalade au nord-ouest, labyrinthe au nord-est, pyramide au sud-est. Dans le lobby, attrape le mannequin avec la gâchette (tire fort sur un bras pour l'arracher). Multijoueur : tape un code sur l'ordinateur du lobby avec tes mains, puis OK ; tes potes entrent le même code.</div>
 <script type="module">
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=6';   // toute la physique (testée dans test.html)
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=7';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=6'; // la carte, le mannequin, l'ordinateur
-import { createNet } from './net.js?v=6';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=7'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=7';          // le multijoueur
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
 
 // ---------- Scène ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setFoveation(1);           // le casque calcule moins de détails sur les bords de la vue (plus fluide)
 document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
 
@@ -61,20 +63,31 @@ function gridTexture(base, line, repeatX, repeatY) {
 }
 
 // ---------- La carte : des blocs (voir level.js) ----------
+// Optimisation : tous les blocs d'une même couleur sont fusionnés en un seul objet (peu d'appels de dessin),
+// et le quadrillage fait 1 case par mètre sur chaque face, quelle que soit la taille du bloc.
 const solids = [];
+const byColor = new Map();
 for (const b of LEVEL) {
   const [cx, cy, cz, sx, sy, sz, color, line] = b;
-  const mesh = new THREE.Mesh(
-    new THREE.BoxGeometry(sx, sy, sz),
-    new THREE.MeshStandardMaterial({
-      map: gridTexture(color, line, Math.max(1, Math.round(Math.max(sx, sz))), Math.max(1, Math.round(sy))),
-      roughness: 0.9
-    })
-  );
-  mesh.position.set(cx, cy, cz);
-  scene.add(mesh);
+  const geo = new THREE.BoxGeometry(sx, sy, sz);
+  const uv = geo.attributes.uv;
+  const faceSize = [[sz, sy], [sz, sy], [sx, sz], [sx, sz], [sx, sy], [sx, sy]];   // +x -x +y -y +z -z
+  for (let f = 0; f < 6; f++) for (let k = 0; k < 4; k++) {
+    const i = f * 4 + k;
+    uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(faceSize[f][0])), uv.getY(i) * Math.max(1, Math.round(faceSize[f][1])));
+  }
+  geo.translate(cx, cy, cz);
+  const key = color + line;
+  if (!byColor.has(key)) byColor.set(key, { color, line, geos: [] });
+  byColor.get(key).geos.push(geo);
   solids.push(solidOf(b, THREE.Vector3));
 }
+byColor.forEach(({ color, line, geos }) => {
+  const mesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshStandardMaterial({ map: gridTexture(color, line, 1, 1), roughness: 0.9 }));
+  mesh.matrixAutoUpdate = false;     // la carte ne bouge jamais
+  scene.add(mesh);
+  geos.forEach(g => g.dispose());
+});
 const phys = createPhysics(solids);
 
 // ---------- Joueur ----------
@@ -795,11 +808,11 @@ function labelTexture(text, bg, fg = '#fff') {
 KEY_ROWS.forEach((row, r) => row.forEach((label, c) => {
   if (!label) return;
   const bg = label === 'OK' ? '#2f9e44' : label === 'QUIT' ? '#c92a2a' : label === 'DEL' ? '#e67700' : '#34495e';
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(KEY_SIZE, 0.04, KEY_SIZE), [
-    new THREE.MeshStandardMaterial({ color: bg }), new THREE.MeshStandardMaterial({ color: bg }),
-    new THREE.MeshStandardMaterial({ map: labelTexture(label, bg) }), new THREE.MeshStandardMaterial({ color: bg }),
-    new THREE.MeshStandardMaterial({ color: bg }), new THREE.MeshStandardMaterial({ color: bg }),
-  ]);
+  // une seule matière par touche (moins d'appels de dessin) : les côtés prennent la couleur du fond de l'étiquette
+  const geo = new THREE.BoxGeometry(KEY_SIZE, 0.04, KEY_SIZE);
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < 24; i++) if (Math.floor(i / 4) !== 2) uv.setXY(i, 0.5, 0.15);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: labelTexture(label, bg) }));
   const x = KEYPAD.x + (c - 1.5) * KEY_STEP, z = KEYPAD.z + (r - 1.5) * KEY_STEP;
   mesh.position.set(x, KEYPAD.top + 0.02, z);
   scene.add(mesh);
@@ -884,7 +897,7 @@ if (ROOM_PARAM && /^\d{1,6}$/.test(ROOM_PARAM)) joinRoom(ROOM_PARAM);
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
 const DEMO = new URLSearchParams(location.search).has('demo');
-if (DEMO) window.dbg = { THREE, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, get avatar() { return avatar; } };
+if (DEMO) window.dbg = { THREE, renderer, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, get avatar() { return avatar; } };
 const demoCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 100);
 const _e = new THREE.Euler();
 function demoPose(t) {

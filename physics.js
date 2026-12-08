@@ -57,6 +57,48 @@ export function sphereBox(p, r, b) {
   return { depth: gap + r, normal: n, point: p.clone().addScaledVector(n, gap) };
 }
 
+// ---------- Grille de recherche : on ne teste que les blocs proches (la carte a des centaines de blocs) ----------
+// Les très grands blocs (le sol) sont testés à chaque fois ; les autres sont rangés dans des cases de 4 m.
+const CELL = 4, BIG = 24;
+const grids = new WeakMap();
+function gridOf(solids) {
+  let g = grids.get(solids);
+  if (g && g.n === solids.length) return g;
+  g = { n: solids.length, big: [], cells: new Map() };
+  for (const b of solids) {
+    if (b.max.x - b.min.x > BIG || b.max.z - b.min.z > BIG) { g.big.push(b); continue; }
+    for (let x = Math.floor(b.min.x / CELL); x <= Math.floor(b.max.x / CELL); x++)
+      for (let z = Math.floor(b.min.z / CELL); z <= Math.floor(b.max.z / CELL); z++) {
+        const k = x * 100003 + z;
+        if (!g.cells.has(k)) g.cells.set(k, []);
+        g.cells.get(k).push(b);
+      }
+  }
+  grids.set(solids, g);
+  return g;
+}
+let stamp = 0;
+// le bloc le plus enfoncé dans la boule (p, r), ou null
+export function deepestIn(solids, p, r) {
+  const g = gridOf(solids);
+  let best = null;
+  for (const b of g.big) { const hit = sphereBox(p, r, b); if (hit && (!best || hit.depth > best.depth)) best = hit; }
+  stamp++;
+  const x0 = Math.floor((p.x - r) / CELL), x1 = Math.floor((p.x + r) / CELL);
+  const z0 = Math.floor((p.z - r) / CELL), z1 = Math.floor((p.z + r) / CELL);
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+    const list = g.cells.get(x * 100003 + z);
+    if (!list) continue;
+    for (const b of list) {
+      if (b._s === stamp) continue;          // déjà testé (bloc sur plusieurs cases)
+      b._s = stamp;
+      const hit = sphereBox(p, r, b);
+      if (hit && (!best || hit.depth > best.depth)) best = hit;
+    }
+  }
+  return best;
+}
+
 // ---------- Objet qu'on peut attraper (le mannequin) ----------
 // pos = le point sous ses pieds ; quat = son orientation ; il est fait de boules (en mètres, autour de pos).
 // Lâché : il tombe, rebondit un peu, glisse, puis se redresse tout seul quand il touche le sol.
@@ -72,11 +114,7 @@ export const ARM_CFG = {
 };
 export function createProp(solids, pos, yaw = 0, cfg = PROP_CFG) {
   const C = cfg;
-  const deepest = (p, r) => {
-    let best = null;
-    for (const b of solids) { const hit = sphereBox(p, r, b); if (hit && (!best || hit.depth > best.depth)) best = hit; }
-    return best;
-  };
+  const deepest = (p, r) => deepestIn(solids, p, r);
   const P = {
     pos: new THREE.Vector3(...pos), quat: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
     vel: new THREE.Vector3(), held: false, grounded: false,
@@ -151,14 +189,7 @@ export function createProp(solids, pos, yaw = 0, cfg = PROP_CFG) {
 
 export function createPhysics(solids, cfg = CFG) {
   const C = cfg;
-  const deepest = (p, r) => {
-    let best = null;
-    for (const b of solids) {
-      const hit = sphereBox(p, r, b);
-      if (hit && (!best || hit.depth > best.depth)) best = hit;
-    }
-    return best;
-  };
+  const deepest = (p, r) => deepestIn(solids, p, r);
 
   const S = {
     rig: new THREE.Vector3(),
