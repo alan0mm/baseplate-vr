@@ -210,11 +210,75 @@ export const SLIT = 0.45, TUNNEL_H = 0.9;
   posts(9, 8.5);
 }
 
+// ================= MAP 3 : « LA FORÊT » (loin à l'ouest) =================
+// De grands arbres à escalader : les branches font comme des barreaux d'échelle.
+// Au milieu, une cabane dans l'arbre reliée à 3 arbres par des ponts étroits. Des troncs couchés et des buissons pour se cacher.
+export const MAP3 = { x: -320, z: 0, size: 44 };
+{
+  const ox = MAP3.x, oz = MAP3.z, R = 20;
+  const GROUND = ['#4f6b3a', '#435c31'], HEDGE = ['#2f6b2c', '#275a25'], BARK = ['#6b4429', '#583720'],
+    CANOPY = ['#3f8f3a', '#33772f'], WOOD = ['#a8794a', '#8c623a'], STONE = ['#8a8f86', '#767a72'], BUSH = ['#4c9e3f', '#3f8634'];
+  let seed = 11;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+  add(ox, -0.5, oz, MAP3.size, 1, MAP3.size, GROUND);                           // le sol
+  add(ox, 2.5, oz - R, 2 * R + 0.8, 5, 0.8, HEDGE); add(ox, 2.5, oz + R, 2 * R + 0.8, 5, 0.8, HEDGE);   // la haie autour
+  add(ox - R, 2.5, oz, 0.8, 5, 2 * R, HEDGE); add(ox + R, 2.5, oz, 0.8, 5, 2 * R, HEDGE);
+
+  // un arbre : tronc, branches en spirale (tous les 1,3 m), feuillage sur lequel on peut marcher
+  const tree = (x, z, h, turn = 0) => {
+    pillar(ox + x, oz + z, 0.9, h, 0.9, BARK);
+    const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    for (let i = 1; i * 1.3 < h - 0.6; i++) {
+      const [dx, dz] = dirs[(i + turn) % 4];
+      slab(ox + x + dx * 0.95, i * 1.3, oz + z + dz * 0.95, dx ? 1.1 : 0.5, dz ? 1.1 : 0.5, WOOD, 0.25);
+    }
+    slab(ox + x, h + 0.5, oz + z, 3.6, 3.6, CANOPY, 0.6);
+  };
+
+  // la cabane du milieu : un gros tronc, une plateforme à 5 m avec des rambardes basses
+  const HOUSE = 5;
+  pillar(ox, oz, 1.4, HOUSE - 0.3, 1.4, BARK);
+  // pour monter : un poteau au sud de la plateforme, avec des marches à gauche puis à droite
+  pillar(ox, oz + 3.1, 0.5, HOUSE, 0.5, BARK);
+  for (let i = 1; i * 1.2 < HOUSE - 0.6; i++) slab(ox + (i % 2 ? 0.6 : -0.6), i * 1.2, oz + 3.1, 0.7, 0.6, WOOD, 0.25);
+  slab(ox, HOUSE, oz, 5, 5, WOOD, 0.3);
+  [[1, 1], [-1, 1], [1, -1], [-1, -1]].forEach(([sx, sz]) => add(ox + sx * 2.3, HOUSE + 2.2, oz + sz * 2.3, 0.3, 4.4, 0.3, BARK));   // poteaux du toit
+  slab(ox, HOUSE + 4.6, oz, 5.6, 5.6, CANOPY, 0.4);                              // le toit en feuilles
+
+  // 3 arbres autour (est, ouest, nord), reliés à la cabane par des ponts droits de 0,8 m de large
+  const linked = [[9, 0], [-9, 0], [0, -9]];
+  linked.forEach(([x, z], i) => {
+    tree(x, z, HOUSE - 0.5, i);                                                  // son feuillage est à la hauteur de la cabane
+    if (x) slab(ox + x / 2, HOUSE, oz, Math.abs(x) - 4.2, 0.8, WOOD, 0.2);
+    else slab(ox, HOUSE, oz + z / 2, 0.8, Math.abs(z) - 4.2, WOOD, 0.2);
+  });
+
+  // la forêt : des arbres sur une grille un peu tordue (on garde de la place au centre et à l'arrivée au sud)
+  for (let gx = -16; gx <= 16; gx += 6.5) for (let gz = -16; gz <= 16; gz += 6.5) {
+    const x = gx + (rnd() - 0.5) * 3, z = gz + (rnd() - 0.5) * 3;
+    if (Math.hypot(x, z) < 6.5 || (Math.abs(x) < 4 && z > 10)) continue;
+    if (linked.some(([lx, lz]) => Math.hypot(x - lx, z - lz) < 4.5)) continue;
+    tree(x, z, 5 + Math.floor(rnd() * 5), Math.floor(rnd() * 4));
+  }
+  // des troncs couchés, des rochers et des buissons pour se cacher
+  [[-12, 4, 0], [5, -12, 1], [13, 9, 0], [-5, 14, 1]].forEach(([x, z, along]) =>
+    add(ox + x, 0.35, oz + z, along ? 0.7 : 5, 0.7, along ? 5 : 0.7, BARK));
+  [[11, -4], [-13, -12], [3, 13.5], [-15, 9]].forEach(([x, z]) => pillar(ox + x, oz + z, 1.6, 1.1, 1.3, STONE));
+  for (let i = 0; i < 14; i++) {
+    const x = (rnd() - 0.5) * 34, z = (rnd() - 0.5) * 34;
+    if (Math.hypot(x, z) < 4 || (Math.abs(x) < 3 && z > 12)) continue;
+    pillar(ox + x, oz + z, 1.2 + rnd() * 0.6, 0.9 + rnd() * 0.4, 1.2 + rnd() * 0.6, BUSH);
+  }
+}
+
 // ---------- Les portails : on y entre avec la tête → on arrive à « to » ----------
 // x, z = centre du portail ; w = largeur ; h = hauteur ; il est tourné vers le sud (+z)
 export const PORTALS = [
   { x: 4, z: 5, w: 2, h: 2.6, to: [MAP2.x, 0, MAP2.z + 8.5], label: 'LE TERRIER', color: '#e8590c' },
   { x: MAP2.x, z: MAP2.z + 11.2, w: 2, h: 2.6, to: [4, 0, 2.6], label: 'LOBBY', color: '#7048e8' },
+  { x: -9, z: 2, w: 2, h: 2.6, to: [MAP3.x, 0, MAP3.z + 14.5], label: 'LA FORET', color: '#2f9e44' },
+  { x: MAP3.x, z: MAP3.z + 17.2, w: 2, h: 2.6, to: [-9, 0, -0.4], label: 'LOBBY', color: '#7048e8' },
 ];
 PORTALS.forEach(p => {
   add(p.x - p.w / 2 - 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, GOLD);              // montants
@@ -228,8 +292,15 @@ export const DUMMY = { pos: [1.5, 0, -2.5], yaw: Math.atan2(-1.5, 2.5) };
 
 // ---------- L'ordinateur du lobby : un bureau avec un clavier pour entrer le code d'une salle ----------
 // x, z = centre du bureau ; top = hauteur du dessus ; on tape les touches avec les mains-boules
-export const KEYPAD = { x: -2.3, z: -2.3, top: 0.75, size: 0.9, width: 1.1 };   // 5 colonnes de touches
+export const KEYPAD = { x: -1.95, z: -2.3, top: 0.75, size: 0.8, width: 2.2 };   // le grand clavier (clavier.glb)
 add(KEYPAD.x, KEYPAD.top / 2, KEYPAD.z, KEYPAD.width, KEYPAD.top, KEYPAD.size, ROCK);
+// le clavier fait de Blender (outils/clavier_jeu.py) : 2,06 × 0,55 m, centré sur le bureau ;
+// h = hauteur du bloc invisible sur lequel la main se pose (juste sous le dessus des touches)
+export const KEYBOARD = { x: KEYPAD.x, z: KEYPAD.z, w: 2.064, d: 0.552, h: 0.118, offsetX: 0.036 };
+
+// ---------- Le tableau des scores (à droite de l'ordinateur), tourné vers le départ ----------
+export const BOARD = { x: 0.9, z: -3.4, y: 1.7, w: 1.8, h: 1.2 };
+add(BOARD.x, (BOARD.y - BOARD.h / 2) / 2, BOARD.z - 0.08, 0.12, BOARD.y - BOARD.h / 2, 0.12, ROCK);   // le pied
 
 // ---------- Le petit bureau des modes de jeu (à gauche de l'ordinateur) : BE THE MONSTER / INFECTION ----------
 export const MODE_DESK = { x: -3.75, z: -2.3, top: 0.75, width: 0.9, size: 0.7 };

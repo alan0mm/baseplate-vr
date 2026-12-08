@@ -31,8 +31,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=22';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, MODE_DESK, PORTALS, MAP2, solidOf } from './level.js?v=25'; // la carte, le mannequin, l'ordinateur, les portails
-import { createNet } from './net.js?v=25';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, MAP2, MAP3, solidOf } from './level.js?v=27'; // la carte, le mannequin, l'ordinateur, les portails
+import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
 const PX = "'Press Start 2P', monospace";
@@ -133,6 +133,8 @@ byColor.forEach(({ color, line, geos }) => {
   scene.add(mesh);
   geos.forEach(g => g.dispose());
 });
+// le clavier : un bloc invisible (le modèle 3D est chargé plus bas) pour que les mains se posent dessus
+solids.push(solidOf([KEYBOARD.x, KEYPAD.top + KEYBOARD.h / 2, KEYBOARD.z, KEYBOARD.w, KEYBOARD.h, KEYBOARD.d], THREE.Vector3));
 const PCFG = { ...CFG };                 // réglages du joueur (le mode grand agrandit le corps)
 const phys = createPhysics(solids, PCFG);
 
@@ -1345,7 +1347,11 @@ function dropLocalArm(a) { held.forEach((h, i) => { if (h && h.type === 'arm' &&
 const net = createNet({
   onMessage: onNet,
   onStatus: () => { if (!net.code) clearRemotes(); drawScreen(); },
-  onPeerJoin: id => net.sendTo(id, { t: 'snap', things: things.map(poseOf) }),   // un nouveau : on lui dit où sont les objets
+  onPeerJoin: id => {
+    // salle pleine (10 joueurs) : on le prévient (en PUBLIC il ira dans la salle publique suivante) puis on ferme
+    if (net.conns.size + 1 > MAX_PLAYERS) { net.sendTo(id, { t: 'full' }); setTimeout(() => net.kick(id), 1500); return; }
+    net.sendTo(id, { t: 'snap', things: things.map(poseOf) });   // un nouveau : on lui dit où sont les objets
+  },
   onPeerLeave: id => dropRemote(id),
 });
 
@@ -1479,6 +1485,10 @@ function onNet(m) {
       const near = by && v && by.hands.some(h => h.ball.distanceTo(v.head) < 1.6);
       if (near) hostTag(from, m.v);
     }
+  } else if (m.t === 'full') {
+    if (net.isHost) return;
+    if (publicN) joinPublic(publicN + 1);                      // salle publique pleine : on essaie la suivante
+    else { net.leave(); toast('SALLE PLEINE (' + MAX_PLAYERS + ' JOUEURS MAX)', '#ff6b6b', 3000); drawScreen(); }
   } else if (m.t === 'tagst') {
     if (!net.isHost) applyTagState(m);
   } else if (m.t === 'snap' || m.t === 'sync') {
@@ -1533,7 +1543,13 @@ setInterval(() => {
 const TAG_GRACE = 3000, TAG_END = 5000, TAG_REACH = 0.22;
 // le mode choisi au bureau (appliqué au prochain code)
 let pickedMode = /^(monster|infection)$/.test(new URLSearchParams(location.search).get('mode') || '') ? new URLSearchParams(location.search).get('mode') : 'infection';
-const TAG = { mode: 'infection', round: 0, phase: 'wait', it: new Set(), graceUntil: 0, endUntil: 0, last: null, sentAt: 0 };
+const TAG = { mode: 'infection', round: 0, phase: 'wait', it: new Set(), graceUntil: 0, endUntil: 0, last: null, sentAt: 0,
+  roundStart: 0, roundEndAt: 0, win: null, stats: new Map(), scores: [], warned: new Set() };
+const ROUND_TIME = 180000;             // une manche dure 3 minutes au plus : après, les survivants gagnent
+const NAME_MAX = 12;
+let nameEdit = null;                   // null = on tape un code ; sinon : le nom en train d'être tapé
+const VOICE = { stream: null, on: false, out: new Map(), inc: new Map(), me: null };   // le chat vocal
+const clock2 = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const isIt = id => TAG.phase !== 'wait' && TAG.it.has(id);
 const iAmIt = () => !!net.myId && isIt(net.myId);
 const roomIds = () => [net.myId, ...remotes.keys()].filter(Boolean);
@@ -1548,20 +1564,35 @@ function hostTagTick(now) {
   if (ids.length < 2 || TAG.mode !== 'infection') {   // Be the monster : pas de manches
     if (TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); changed = true; }
   } else if (TAG.phase === 'wait' || (TAG.phase === 'end' && now > TAG.endUntil)) {
-    TAG.round++; TAG.phase = 'play'; TAG.last = null;
+    TAG.round++; TAG.phase = 'play'; TAG.last = null; TAG.win = null;
     TAG.it = new Set([ids[Math.floor(Math.random() * ids.length)]]);
     TAG.graceUntil = now + TAG_GRACE;
+    TAG.roundStart = now; TAG.roundEndAt = now + TAG_GRACE + ROUND_TIME;
     changed = true;
   } else if (TAG.phase === 'play') {
     if (TAG.it.size === 0) { TAG.it.add(ids[Math.floor(Math.random() * ids.length)]); TAG.graceUntil = now + TAG_GRACE; changed = true; }
-    else if (ids.every(id => TAG.it.has(id))) { TAG.phase = 'end'; TAG.endUntil = now + TAG_END; changed = true; }
+    else if (ids.every(id => TAG.it.has(id))) { TAG.phase = 'end'; TAG.win = 'it'; TAG.endUntil = now + TAG_END; changed = true; }
+    else if (now > TAG.roundEndAt) {
+      // le temps est fini : ceux qui ne sont pas chats ont gagné
+      ids.filter(id => !TAG.it.has(id)).forEach(id => { const s = statOf(id); s.wins++; s.best = Math.max(s.best, now - TAG.roundStart); });
+      TAG.phase = 'end'; TAG.win = 'surv'; TAG.endUntil = now + TAG_END; changed = true;
+    }
   }
   if (changed || now - TAG.sentAt > 2000) sendTagState(now);
+}
+// (hôte) les scores de chaque joueur de la salle : touches (gens infectés), plus longue survie, victoires
+function statOf(id) {
+  if (!TAG.stats.has(id)) TAG.stats.set(id, { tags: 0, best: 0, wins: 0 });
+  return TAG.stats.get(id);
+}
+function scoreList() {
+  return roomIds().map(id => { const s = statOf(id); return [nameOf(id), id === net.myId ? ME.color : (remotes.get(id)?.color || '#fff'), s.tags, Math.round(s.best / 1000), s.wins]; })
+    .sort((a, b) => b[2] - a[2] || b[4] - a[4] || b[3] - a[3]).slice(0, 10);
 }
 function sendTagState(now) {
   TAG.sentAt = now;
   const m = { t: 'tagst', mode: TAG.mode, round: TAG.round, phase: TAG.phase, it: [...TAG.it], grace: Math.max(0, TAG.graceUntil - now),
-    end: Math.max(0, TAG.endUntil - now), last: TAG.last };
+    end: Math.max(0, TAG.endUntil - now), last: TAG.last, left: Math.max(0, TAG.roundEndAt - now), win: TAG.win, sc: scoreList() };
   applyTagState(m);                 // l'hôte s'applique son propre état…
   net.send(m);                      // …et l'envoie à tous
 }
@@ -1571,6 +1602,8 @@ function hostTag(by, v, now = performance.now()) {
   if (!TAG.it.has(by) || TAG.it.has(v) || !roomIds().includes(v)) return;
   TAG.it.add(v);
   TAG.last = { by, v, round: TAG.round };
+  statOf(by).tags++;
+  const sv = statOf(v); sv.best = Math.max(sv.best, now - TAG.roundStart);   // il a tenu jusque-là
   sendTagState(now);
 }
 
@@ -1584,7 +1617,10 @@ function applyTagState(m) {
     TAG.it = new Set(m.it.filter(x => typeof x === 'string'));
     TAG.graceUntil = now + (+m.grace || 0); TAG.endUntil = now + (+m.end || 0);
     TAG.last = m.last && typeof m.last.v === 'string' ? m.last : null;
+    TAG.roundEndAt = now + (+m.left || 0);
+    TAG.win = m.win === 'it' || m.win === 'surv' ? m.win : null;
   }
+  TAG.scores = Array.isArray(m.sc) ? m.sc.filter(r => Array.isArray(r) && r.length === 5).slice(0, 10) : [];
   applyModeUI();
   // annonces : nouvelle manche, quelqu'un touché, fin de manche
   if (TAG.phase === 'play' && tagSeen.round !== TAG.round) {
@@ -1603,10 +1639,16 @@ function applyTagState(m) {
       if (p) tagBurst(p);
     }
   }
-  if (TAG.phase === 'end' && tagSeen.phase !== 'end') { tagSound('end'); toast('MANCHE FINIE ! TOUT LE MONDE EST CHAT', '#ffd43b', 3500); }
+  if (TAG.phase === 'end' && tagSeen.phase !== 'end') {
+    tagSound('end');
+    if (TAG.win === 'surv') toast(iAmIt() ? 'TEMPS FINI : LES SURVIVANTS GAGNENT' : 'TU AS SURVECU ! TU GAGNES', iAmIt() ? '#ffd43b' : '#69db7c', 3500);
+    else toast('MANCHE FINIE ! LES CHATS GAGNENT', '#ffd43b', 3500);
+  }
+  if (TAG.phase === 'play' && tagSeen.round !== TAG.round) TAG.warned = new Set();
   tagSeen.round = TAG.round; tagSeen.phase = TAG.phase; tagSeen.it = new Set(TAG.it);
   refreshTagColors();
   drawScreen();
+  drawBoard();
 }
 function refreshTagColors() {
   if (avatar) setIt(avatar, iAmIt());
@@ -1721,7 +1763,7 @@ function updateAmbience(now) {
   if (!nextBird) { nextBird = now + 3000; return; }
   if (now < nextBird) return;
   nextBird = now + 4000 + Math.random() * 7000;
-  if (Math.abs(myHead().z - MAP2.z) < MAP2.size) return;            // pas d'oiseaux dans le Terrier
+  if (zoneOf(myHead()) === 'terrier') return;                       // pas d'oiseaux dans le Terrier
   try {
     const A = audioCtx, t0 = A.currentTime, base = 2600 + Math.random() * 1600, n = 2 + Math.floor(Math.random() * 3);
     const pan = A.createStereoPanner ? A.createStereoPanner() : null;
@@ -1745,7 +1787,158 @@ function applyItBoost() {
   PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1);
   PCFG.WALL_GRIP_TIME = boost ? IT_WALL_GRIP : CFG.WALL_GRIP_TIME;
 }
+// le temps qui reste : une annonce à 1 min, 30 s et 10 s ; le tableau et l'écran se remettent à jour chaque seconde
+let boardAt = 0;
+function updateTimer(now) {
+  if (TAG.phase === 'play' && TAG.mode === 'infection') {
+    const left = (TAG.roundEndAt - now) / 1000;
+    for (const s of [60, 30, 10]) if (left <= s && left > s - 3 && !TAG.warned.has(s)) {
+      TAG.warned.add(s);
+      toast(s === 60 ? 'ENCORE 1 MINUTE' : 'ENCORE ' + s + ' SECONDES', s === 10 ? '#ff6b6b' : '#ffd43b', 1800);
+    }
+  }
+  if (now - boardAt > 1000) { boardAt = now; drawBoard(); if (TAG.phase === 'play') drawScreen(); }
+}
+
+// ---------- Le tableau des scores (dans le lobby) ----------
+const boardCanvas = document.createElement('canvas');
+boardCanvas.width = 768; boardCanvas.height = 512;
+const boardTex = new THREE.CanvasTexture(boardCanvas);
+boardTex.colorSpace = THREE.SRGBColorSpace;
+const boardMesh = new THREE.Mesh(new THREE.PlaneGeometry(BOARD.w, BOARD.h), new THREE.MeshBasicMaterial({ map: boardTex }));
+boardMesh.position.set(BOARD.x, BOARD.y, BOARD.z);
+scene.add(boardMesh);
+const boardBack = new THREE.Mesh(new THREE.BoxGeometry(BOARD.w + 0.1, BOARD.h + 0.1, 0.06), new THREE.MeshStandardMaterial({ color: 0x2b2b2b }));
+boardBack.position.set(BOARD.x, BOARD.y, BOARD.z - 0.04);
+boardBack.castShadow = true;
+scene.add(boardBack);
+function drawBoard() {
+  const g = boardCanvas.getContext('2d');
+  g.fillStyle = '#10202e'; g.fillRect(0, 0, 768, 512);
+  g.textBaseline = 'top'; g.textAlign = 'left';
+  g.fillStyle = '#ffd43b'; g.font = `28px ${PX}`;
+  g.fillText('SCORES', 24, 20);
+  g.font = `14px ${PX}`; g.fillStyle = '#8fd3ff';
+  g.fillText(net.code ? 'SALLE ' + net.code : 'HORS LIGNE', 230, 30);
+  // le temps de la manche
+  g.textAlign = 'right'; g.font = `22px ${PX}`;
+  let st = '', sc = '#888';
+  if (TAG.mode !== 'infection') st = 'BE THE MONSTER';
+  else if (!net.online() || TAG.phase === 'wait') st = 'EN ATTENTE';
+  else if (TAG.phase === 'play') { st = clock2(TAG.roundEndAt - performance.now()); sc = '#fff'; }
+  else { st = TAG.win === 'surv' ? 'SURVIVANTS GAGNENT' : 'CHATS GAGNENT'; sc = '#69db7c'; }
+  g.fillStyle = sc; g.fillText(st, 744, 22);
+  // le tableau
+  g.font = `14px ${PX}`; g.fillStyle = '#aaa';
+  g.textAlign = 'left'; g.fillText('JOUEUR', 24, 80);
+  g.textAlign = 'right'; g.fillText('TOUCHES', 500, 80); g.fillText('SURVIE', 630, 80); g.fillText('VICT.', 744, 80);
+  g.fillStyle = '#334'; g.fillRect(24, 104, 720, 3);
+  const rows = TAG.scores.length ? TAG.scores : [];
+  if (!rows.length) {
+    g.textAlign = 'left'; g.fillStyle = '#888';
+    g.fillText(net.online() ? 'Il faut 2 joueurs pour une manche' : 'Rejoins une salle pour jouer', 24, 130);
+  }
+  rows.forEach(([name, color, tags, best, wins], i) => {
+    const y = 122 + i * 38;
+    g.fillStyle = String(color); g.fillRect(24, y + 2, 16, 16);
+    g.textAlign = 'left'; g.fillStyle = i === 0 && tags > 0 ? '#ffd43b' : '#fff'; g.font = `16px ${PX}`;
+    g.fillText(String(name).slice(0, 14), 52, y);
+    g.textAlign = 'right';
+    g.fillText(String(tags), 500, y); g.fillText(clock2(best * 1000), 630, y); g.fillText(String(wins), 744, y);
+  });
+  boardTex.needsUpdate = true;
+}
+document.fonts?.ready.then(drawBoard);   // (attendre la police pixel)
+drawBoard();
+
+// ---------- Chat vocal ----------
+// MICRO allume ma voix : j'appelle chaque joueur de la salle (directement, de casque à casque) et il m'entend
+// à l'endroit où je suis (plus fort de près, à gauche ou à droite). Les autres n'ont rien à faire pour m'entendre.
+async function toggleMic() {
+  if (!VOICE.stream) {
+    try {
+      VOICE.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      VOICE.on = true;
+      toast('MICRO ALLUME : LES AUTRES T\'ENTENDENT', '#69db7c', 2000);
+    } catch (e) {
+      console.warn('micro :', e);
+      toast('MICRO REFUSE : AUTORISE LE MICRO POUR CE SITE', '#ff6b6b', 3500);
+    }
+  } else {
+    VOICE.on = !VOICE.on;
+    VOICE.stream.getAudioTracks().forEach(t => { t.enabled = VOICE.on; });
+    toast(VOICE.on ? 'MICRO ALLUME' : 'MICRO COUPE', VOICE.on ? '#69db7c' : '#aaa', 1500);
+  }
+  drawScreen();
+}
+// quelqu'un m'appelle : je réponds sans rien envoyer (si mon micro est allumé, c'est moi qui l'appelle de mon côté)
+net.onCall = call => {
+  call.answer();
+  call.on('stream', s => attachVoice(call.peer, s, call));
+  call.on('close', () => detachVoice(call.peer, call));
+  call.on('error', () => detachVoice(call.peer, call));
+};
+function attachVoice(id, stream, call) {
+  detachVoice(id);
+  try {
+    const A = ac();
+    const el = new Audio(); el.srcObject = stream; el.muted = true; el.play().catch(() => { });   // Chrome ne joue la voix que si elle est « lue » quelque part
+    const src = A.createMediaStreamSource(stream), gain = A.createGain(), pan = A.createPanner();
+    pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 1.5; pan.maxDistance = 80; pan.rolloffFactor = 1;
+    gain.gain.value = 1.5;
+    src.connect(gain).connect(pan).connect(A.destination);
+    VOICE.inc.set(id, { call, el, src, pan });
+  } catch (e) { console.warn('voix :', e); }
+}
+function detachVoice(id, call) {
+  const v = VOICE.inc.get(id);
+  if (!v || (call && v.call !== call)) return;
+  try { v.src.disconnect(); v.pan.disconnect(); } catch (e) { /* rien */ }
+  v.el.srcObject = null;
+  VOICE.inc.delete(id);
+}
+// toutes les secondes : appeler les joueurs qui n'entendent pas encore ma voix, raccrocher ceux qui sont partis
+setInterval(() => {
+  if (VOICE.me !== net.myId) {                      // nouvelle salle : on repart de zéro
+    VOICE.out.forEach(c => { try { c.close(); } catch (e) { /* rien */ } });
+    VOICE.out.clear();
+    VOICE.inc.forEach((v, id) => detachVoice(id));
+    VOICE.me = net.myId;
+  }
+  VOICE.out.forEach((c, id) => { if (!remotes.has(id) || c.dead) { try { c.close(); } catch (e) { /* rien */ } VOICE.out.delete(id); } });
+  VOICE.inc.forEach((v, id) => { if (!remotes.has(id) && performance.now() - (v.since ||= performance.now()) > 5000) detachVoice(id); });
+  if (!VOICE.stream || !net.online()) return;
+  remotes.forEach((r, id) => {
+    if (VOICE.out.has(id)) return;
+    const call = net.call(id, VOICE.stream);
+    if (!call) return;
+    call.on('close', () => { call.dead = true; });
+    call.on('error', () => { call.dead = true; });
+    VOICE.out.set(id, call);
+  });
+}, 1000);
+// chaque image : mes oreilles suivent ma tête, chaque voix vient de la tête de celui qui parle
+const _vf = new THREE.Vector3(), _vu = new THREE.Vector3(), _vp = new THREE.Vector3(), _vq = new THREE.Quaternion();
+function updateVoice() {
+  if (!VOICE.inc.size || !audioCtx) return;
+  const L = audioCtx.listener;
+  camera.getWorldPosition(_vp); camera.getWorldQuaternion(_vq);
+  _vf.set(0, 0, -1).applyQuaternion(_vq); _vu.set(0, 1, 0).applyQuaternion(_vq);
+  if (L.positionX) {
+    L.positionX.value = _vp.x; L.positionY.value = _vp.y; L.positionZ.value = _vp.z;
+    L.forwardX.value = _vf.x; L.forwardY.value = _vf.y; L.forwardZ.value = _vf.z;
+    L.upX.value = _vu.x; L.upY.value = _vu.y; L.upZ.value = _vu.z;
+  } else { L.setPosition(_vp.x, _vp.y, _vp.z); L.setOrientation(_vf.x, _vf.y, _vf.z, _vu.x, _vu.y, _vu.z); }
+  VOICE.inc.forEach((v, id) => {
+    const h = remotes.get(id)?.head || _vp;
+    if (v.pan.positionX) { v.pan.positionX.value = h.x; v.pan.positionY.value = h.y; v.pan.positionZ.value = h.z; }
+    else v.pan.setPosition(h.x, h.y, h.z);
+  });
+}
+
 function updateTag(now, dt) {
+  updateTimer(now);
+  updateVoice();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -1846,35 +2039,31 @@ function updateRemotePulls() {
 
 // ---------- L'ordinateur du lobby : on tape le code d'une salle avec les mains ----------
 // Deux joueurs qui entrent le même code se retrouvent ensemble.
-const KEY_ROWS = [['1', '2', '3', 'DEL', 'OPTION 1'], ['4', '5', '6', 'OK', 'OPTION 2'], ['7', '8', '9', 'QUIT', ''], ['', '0', '', '', '']];
-const KEY_STEP = 0.2, KEY_SIZE = 0.17, CODE_MAX = 6;
+// Le clavier vient de Blender (clavier.glb, fait par outils/clavier_jeu.py) : chiffres, lettres, DEL, OK, QUIT, Option 1/2.
+// Chaque touche est un objet « key_<TOUCHE> » qu'on enfonce quand une main tape dessus.
+const CODE_MAX = 6, KEY_PRESS = 0.018;
 let typed = '';
 const keys = [];
-function labelTexture(text, bg, fg = '#fff') {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  g.fillStyle = bg; g.fillRect(0, 0, 128, 128);
-  g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 8; g.strokeRect(4, 4, 120, 120);
-  g.fillStyle = fg; g.font = `${text.length > 5 ? 13 : text.length > 2 ? 18 : 44}px ${PX}`;
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(text, 64, 68);
-  return new THREE.CanvasTexture(c);
-}
-KEY_ROWS.forEach((row, r) => row.forEach((label, c) => {
-  if (!label) return;
-  const bg = label === 'OK' ? '#2f9e44' : label === 'QUIT' ? '#c92a2a' : label === 'DEL' ? '#e67700'
-    : label === 'OPTION 1' ? '#7048e8' : label === 'OPTION 2' ? '#e8590c' : '#34495e';
-  // une seule matière par touche (moins d'appels de dessin) : les côtés prennent la couleur du fond de l'étiquette
-  const geo = new THREE.BoxGeometry(KEY_SIZE, 0.04, KEY_SIZE);
-  const uv = geo.attributes.uv;
-  for (let i = 0; i < 24; i++) if (Math.floor(i / 4) !== 2) uv.setXY(i, 0.5, 0.15);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: labelTexture(label, bg) }));
-  const x = KEYPAD.x + (c - 2) * KEY_STEP, z = KEYPAD.z + (r - 1.5) * KEY_STEP;
-  mesh.position.set(x, KEYPAD.top + 0.02, z);
-  scene.add(mesh);
-  keys.push({ label, x, z, mesh, down: 0 });
-}));
+new GLTFLoader().load('clavier.glb?v=27', gltf => {
+  const kb = gltf.scene;
+  kb.position.set(KEYBOARD.x - KEYBOARD.offsetX, KEYPAD.top, KEYBOARD.z);
+  scene.add(kb);
+  kb.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  kb.traverse(o => {
+    if (o.isMesh) { o.castShadow = o.receiveShadow = true; }
+    // une touche = le nœud « key_X » (ses morceaux touche + lettre sont ses enfants, on ne les compte pas)
+    if (!o.name.startsWith('key_') || o.parent?.name.startsWith('key_')) return;
+    box.setFromObject(o);
+    keys.push({
+      label: o.name.slice(4).replace('_', ' '),        // key_OPTION_1 → « OPTION 1 »
+      mesh: o, baseY: o.position.y, down: 0, model: true,
+      x: (box.min.x + box.max.x) / 2, z: (box.min.z + box.max.z) / 2,
+      hw: (box.max.x - box.min.x) / 2, hd: (box.max.z - box.min.z) / 2, top: box.max.y,
+    });
+  });
+  applyModeUI();                       // OPTION 1 / 2 cachées en infection
+}, undefined, err => console.warn('clavier.glb non chargé', err));
 // le petit bureau des modes : 2 gros boutons (BE THE MONSTER à gauche, INFECTION à droite)
 function modeTexture(lines, bg) {
   const c = document.createElement('canvas');
@@ -1929,7 +2118,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 26;
+const GAME_VERSION = 27;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -1938,8 +2127,18 @@ function drawScreen() {
   g.fillStyle = '#556'; g.font = `11px ${PX}`; g.textAlign = 'right';
   g.fillText('v' + GAME_VERSION, 492, 22);     // pour voir si le casque a bien la dernière version
   g.textAlign = 'left';
-  g.fillStyle = '#fff'; g.font = `40px ${PX}`;
-  g.fillText('CODE ' + (typed || '') + (typed.length < CODE_MAX ? '_' : ''), 20, 62);
+  if (nameEdit !== null) {             // on tape son nom
+    g.fillStyle = '#69db7c'; g.font = `30px ${PX}`;
+    g.fillText('NOM ' + nameEdit + (nameEdit.length < NAME_MAX ? '_' : ''), 20, 62);
+    g.font = `11px ${PX}`; g.fillText('OK = garder ce nom, NOM = annuler', 20, 104);
+  } else {
+    g.fillStyle = '#fff'; g.font = `40px ${PX}`;
+    g.fillText('CODE ' + (typed || '') + (typed.length < CODE_MAX ? '_' : ''), 20, 62);
+  }
+  g.font = `11px ${PX}`; g.textAlign = 'right';
+  g.fillStyle = VOICE.stream && VOICE.on ? '#69db7c' : '#888';
+  g.fillText(VOICE.stream && VOICE.on ? 'MICRO : ALLUME' : 'MICRO : COUPE', 492, 40);
+  g.textAlign = 'left';
   g.font = `13px ${PX}`;
   let line, color = '#ffd43b';
   if (!net.code) line = 'Hors ligne : tape un code puis OK';
@@ -1953,7 +2152,7 @@ function drawScreen() {
   if (TAG.mode === 'monster') { tl = 'MODE : BE THE MONSTER (OPTION 2 = monstre)'; tc = '#ff6b6b'; }
   else if (!net.online()) { tl = 'MODE : INFECTION (rejoins une salle)'; tc = '#888'; }
   else if (TAG.phase === 'wait') { tl = 'INFECTION : il faut 2 joueurs'; tc = '#888'; }
-  else if (net.online() && TAG.phase === 'play') tl = `INFECTION : manche ${TAG.round}, ${TAG.it.size}/${roomIds().length} chats` + (iAmIt() ? ' (TOI !)' : '');
+  else if (net.online() && TAG.phase === 'play') tl = `INFECTION : manche ${TAG.round}, ${clock2(TAG.roundEndAt - performance.now())}, ${TAG.it.size}/${roomIds().length} chats` + (iAmIt() ? ' (TOI !)' : '');
   else if (net.online() && TAG.phase === 'end') { tl = 'INFECTION : manche finie, la suivante arrive…'; tc = '#ffd43b'; }
   if (tl) { g.fillStyle = tc; g.fillText(tl, 20, 156); }
   if (pickedMode !== TAG.mode || !net.code) {   // choisi au bureau, pas encore appliqué
@@ -1978,18 +2177,50 @@ function keyFeedback(i) {
   try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.4, 30); } catch (e) { /* pas de vibration */ }
 }
 // rejoindre une salle : le code affiché suit toujours la vraie salle
-function joinRoom(code) {
+// key = la vraie salle (pour PUBLIC : public-1, public-2… ; sinon le code tapé)
+function joinRoom(code, key = code) {
   typed = String(code);
+  if (!/^public-/.test(key)) publicN = 0;
   TAG.mode = pickedMode;                                          // le mode choisi s'applique maintenant
   TAG.phase = 'wait'; TAG.it.clear(); TAG.round = 0; tagSeen.round = 0; tagSeen.phase = 'wait';
+  TAG.stats.clear(); TAG.scores = []; TAG.win = null;
   refreshTagColors();
-  net.join(typed, (pickedMode === 'monster' ? 'monstre-' : '') + typed);   // une salle par mode
+  net.join(typed, (pickedMode === 'monster' ? 'monstre-' : '') + key);   // une salle par mode
   applyModeUI();
+  drawBoard();
+}
+// PUBLIC : on rejoint n'importe qui, sans code. La salle publique 1, et si elle est pleine la 2, etc.
+const MAX_PLAYERS = 10;
+let publicN = 0;
+function joinPublic(n) {
+  if (n > 20) { net.leave(); toast('TOUTES LES SALLES PUBLIQUES SONT PLEINES', '#ff6b6b', 3000); return; }
+  publicN = n;
+  joinRoom('PUBLIC', 'public-' + n);
+}
+// mon nom et ma couleur (gardés d'une visite à l'autre)
+function saveMe() { try { localStorage.setItem('bpvr-me', JSON.stringify({ name: ME.name, color: ME.color })); } catch (e) { /* rien */ } }
+function setMyName(n) { ME.name = n; saveMe(); toast('TON NOM : ' + n, '#69db7c', 2000); }
+function nextColor() {
+  ME.color = COLORS[(COLORS.indexOf(ME.color) + 1) % COLORS.length];
+  saveMe();
+  if (avatar) setLook(avatar, avatar.look || 'base', ME.color);
 }
 function pressKey(label) {
-  if (/^\d$/.test(label)) { if (typed.length < CODE_MAX) typed += label; }
+  const ch = /^[0-9A-Z]$/.test(label);
+  if (nameEdit !== null && (ch || label === 'DEL' || label === 'OK' || label === 'NOM')) {
+    // on tape son nom : OK l'enregistre, NOM annule
+    if (ch) { if (nameEdit.length < NAME_MAX) nameEdit += label; }
+    else if (label === 'DEL') nameEdit = nameEdit.slice(0, -1);
+    else if (label === 'OK' && nameEdit) setMyName(nameEdit);
+    if (label === 'OK' || label === 'NOM') nameEdit = null;
+  }
+  else if (ch) { if (typed.length < CODE_MAX) typed += label; }   // chiffres et lettres
+  else if (label === 'NOM') nameEdit = '';
+  else if (label === 'COULEUR') nextColor();
+  else if (label === 'PUBLIC') joinPublic(1);
+  else if (label === 'MICRO') toggleMic();
   else if (label === 'DEL') typed = typed.slice(0, -1);
-  else if (label === 'OK') { if (typed) joinRoom(typed); }
+  else if (label === 'OK') { if (typed && typed !== 'PUBLIC') joinRoom(typed); }
   else if (label === 'QUIT') net.leave();
   else if (label === 'OPTION 1') { if (TAG.mode === 'monster') applyMyLook('base'); }
   else if (label === 'OPTION 2') { if (TAG.mode === 'monster') applyMyLook('big'); }
@@ -2017,8 +2248,9 @@ function updateKeypad(now) {
   handMeshes.forEach((m, i) => {
     const p = m.position;
     let hit = keys.find(k => k.slant && k.mesh.visible && slantHit(k, p)) || null;   // le pupitre penché
-    if (!hit && p.y < KEYPAD.top + HAND_RADIUS * playerSize + 0.05 && p.y > KEYPAD.top - 0.05)
-      hit = keys.find(k => !k.slant && k.mesh.visible && Math.abs(p.x - k.x) < KEY_STEP / 2 && Math.abs(p.z - k.z) < KEY_STEP / 2) || null;
+    // le clavier : la main est au-dessus d'une touche et tout près de son dessus
+    if (!hit) hit = keys.find(k => k.model && k.mesh.visible && Math.abs(p.x - k.x) < k.hw && Math.abs(p.z - k.z) < k.hd
+      && p.y < k.top + HAND_RADIUS * playerSize + 0.04 && p.y > k.top - 0.06) || null;
     if (hit && hit !== handKey[i] && now - handKeyTime[i] > 0.15) {
       pressKey(hit.label);
       hit.down = now;
@@ -2030,12 +2262,13 @@ function updateKeypad(now) {
   keys.forEach(k => {
     const pressed = now - k.down < 0.15;
     if (k.slant) k.mesh.position.y = pressed ? BTN_Y - 0.015 : BTN_Y;     // s'enfonce dans le pupitre
-    else k.mesh.position.y = KEYPAD.top + (pressed ? 0.005 : 0.02);
+    else k.mesh.position.y = k.baseY - (pressed ? KEY_PRESS : 0);         // la touche du clavier s'enfonce
   });
 }
 // ?room=1234 : rejoindre directement une salle (pratique pour tester)
 const ROOM_PARAM = new URLSearchParams(location.search).get('room');
-if (ROOM_PARAM && /^\d{1,6}$/.test(ROOM_PARAM)) joinRoom(ROOM_PARAM);
+if (ROOM_PARAM && ROOM_PARAM.toUpperCase() === 'PUBLIC') joinPublic(1);
+else if (ROOM_PARAM && /^[0-9A-Za-z]{1,6}$/.test(ROOM_PARAM)) joinRoom(ROOM_PARAM.toUpperCase());
 
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
@@ -2090,15 +2323,15 @@ if (TYPE_DEMO) phys.S.rig.set(KEYPAD.x + 0.1, 0, KEYPAD.z + 1.0);    // devant l
 let typeBase = null;                   // position du joueur au début (la manette ne dépend pas d'où il est)
 function typeDemoPose(t) {
   // chiffres = touches, a = OPTION 1, b = OPTION 2 ; OK à la fin s'il y a des chiffres
-  const seq = [...TYPE_DEMO].map(c => c === 'a' ? 'OPTION 1' : c === 'b' ? 'OPTION 2' : c).filter(c => /^\d$|^OPTION/.test(c));
-  if (/\d/.test(TYPE_DEMO)) seq.push('OK');
+  const seq = [...TYPE_DEMO].map(c => c === 'a' ? 'OPTION 1' : c === 'b' ? 'OPTION 2' : c).filter(c => /^[0-9A-Z]$|^OPTION/.test(c));
+  if (/[0-9A-Z]/.test(TYPE_DEMO)) seq.push('OK');
   const tt = Math.max(0, t - 0.6);     // 0,6 s pour se poser au sol avant de taper
   const n = Math.floor(tt / 0.6), f = t < 0.6 ? 0 : (tt % 0.6) / 0.6;
   const k = keys.find(k => k.label === seq[Math.min(n, seq.length - 1)]);
   if (!k) return;
   // au-dessus de la touche, on descend dessus, on remonte
   const down = n < seq.length && f > 0.35 && f < 0.7;
-  const target = new THREE.Vector3(k.x, KEYPAD.top + (down ? HAND_RADIUS * playerSize + 0.02 : 0.35), k.z);   // on effleure la touche (sans pousser sur le bureau)
+  const target = new THREE.Vector3(k.x, k.top + (down ? HAND_RADIUS * playerSize + 0.01 : 0.3), k.z);   // on effleure la touche (sans pousser sur le bureau)
   if (!typeBase && t >= 0.5) typeBase = rig.position.clone();
   grips[1].position.copy(target).sub(playerSize !== 1 ? rig.position : (typeBase || rig.position)).divideScalar(playerSize);   // la manette est dans l'espace du joueur (agrandi en mode grand)
   grips[1].quaternion.identity();
@@ -2150,7 +2383,8 @@ let ripPlan = null, ripState = 0;
 // ?demo&spawn=x,z : démarrer ailleurs (pour voir deux joueurs côte à côte)
 const SPAWN = DEMO && new URLSearchParams(location.search).get('spawn');
 if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0, sz); }
-if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder, TAG, iAmIt, isIt, toast, sky, sun });
+if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder, TAG, iAmIt, isIt, toast, sky, sun,
+  ME, VOICE, joinPublic, teleportTo, zoneOf, drawBoard, boardMesh, ROUND_TIME });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
 if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance });
@@ -2220,8 +2454,13 @@ function teleportTo([x, y, z]) {
   rig.position.copy(S.rig);
   whooshSound();
 }
-// le ciel de la ville : un coucher de soleil
-const SKY_LOBBY = new THREE.Color(0xbfe0ff), SKY_CITY = new THREE.Color(0xf2a36b);   // = la couleur d'horizon de chaque ciel
+// dans quelle map je suis (pour le ciel et les oiseaux)
+function zoneOf(p) {
+  if (Math.abs(p.z - MAP2.z) < MAP2.size && Math.abs(p.x - MAP2.x) < MAP2.size) return 'terrier';
+  if (Math.abs(p.x - MAP3.x) < MAP3.size && Math.abs(p.z - MAP3.z) < MAP3.size) return 'foret';
+  return 'lobby';
+}
+let skyZone = 'lobby';
 function updatePortals(t) {
   const head = camera.position.clone().multiplyScalar(playerSize).add(phys.S.rig);
   portals.forEach(p => { p.glow.material.opacity = 0.4 + 0.2 * Math.sin(t * 3); });
@@ -2230,10 +2469,11 @@ function updatePortals(t) {
       teleportTo(p.to); portalReady = t + 1.5; break;
     }
   }
-  const inCity = Math.abs(head.z - MAP2.z) < MAP2.size;
-  const want = inCity ? SKY_CITY : SKY_LOBBY;
-  if (!scene.background.equals(want)) {
-    if (inCity) setSky(0x6a4c93, 0xf2a36b);          // le Terrier : coucher de soleil
+  const zone = zoneOf(head);
+  if (zone !== skyZone) {
+    skyZone = zone;
+    if (zone === 'terrier') setSky(0x6a4c93, 0xf2a36b);          // le Terrier : coucher de soleil
+    else if (zone === 'foret') setSky(0x2f7a8f, 0xd2ecc4);       // la Forêt : ciel vert d'eau
     else setSky(0x3f86d6, 0xbfe0ff);
   }
   sky.position.copy(head);                             // le ciel suit la tête (il est toujours « à l'infini »)

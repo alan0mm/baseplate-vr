@@ -51,6 +51,7 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
       setStatus('connecté');
     });
     p.on('connection', c => { if (g === gen) wire(c, g); });
+    p.on('call', call => { if (g === gen && N.onCall) N.onCall(call); else call.close(); });   // chat vocal
     p.on('error', err => {
       if (g !== gen) return;
       if (err.type === 'unavailable-id') { try { p.destroy(); } catch (e) { /* rien */ } joinAsClient(); }
@@ -62,6 +63,7 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
   function joinAsClient() {
     const g = ++gen;
     const p = peer = new window.Peer();
+    p.on('call', call => { if (g === gen && N.onCall) N.onCall(call); else call.close(); });   // chat vocal
     p.on('open', id => {
       if (g !== gen) return;
       N.myId = id;
@@ -127,6 +129,11 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
     if (c && c.open) c.send(msg);
   };
   N.online = () => !!N.myId && (N.isHost || (N.host && N.host.open));
+  // (hôte) fermer la connexion d'un joueur (salle pleine)
+  N.kick = id => { const c = N.conns.get(id); if (c) { try { c.close(); } catch (e) { /* rien */ } } };
+  // chat vocal : appeler un joueur (directement, sans passer par l'hôte) pour lui envoyer ma voix
+  N.call = (id, stream) => (peer && !peer.destroyed && N.myId ? peer.call(id, stream) : null);
+  N.onCall = null;
 
   // l'hôte ne répond plus du tout (casque éteint, wifi coupé) alors que la connexion a l'air ouverte :
   // au bout de 15 s sans rien recevoir, on considère qu'il est parti et quelqu'un reprend la salle
