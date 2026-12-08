@@ -5,8 +5,8 @@
 </head><body><h3>Tests physique : ancienne vs nouvelle (joueur) + mannequin</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=12';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=12';
+import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=13';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=13';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);
@@ -119,6 +119,24 @@ test('Course : gain grâce à l\'élan gardé (%)', '> 20', cfg => {
   const d = c => -(sim(c, { time: 3, setup: P => settled(P, 20, 0, 20), input: run }).S.rig.z - 20);
   return Math.round((d(cfg) / d({ ...cfg, RUN_CARRY: false }) - 1) * 100);
 }, v => v > 20);
+// le grand gorille (OPTION 2, x1,6) : tout grandit comme dans le jeu (applyMyLook)
+const BIG = 1.6;
+const bigCfg = cfg => ({ ...cfg, HEAD_RADIUS: cfg.HEAD_RADIUS * BIG, BODY_RADIUS: cfg.BODY_RADIUS * BIG, BODY_DROP: cfg.BODY_DROP * BIG,
+  HAND_RADIUS: cfg.HAND_RADIUS * BIG, SLIDE_MIN_SPEED: cfg.SLIDE_MIN_SPEED * BIG, LIFT_SPEED: cfg.LIFT_SPEED * BIG,
+  RUN_MIN_SPEED: cfg.RUN_MIN_SPEED * BIG, MAX_SPEED: cfg.MAX_SPEED * BIG, MAX_STEP: cfg.MAX_STEP * BIG });
+const bigInput = fn => (t, P) => { const r = fn(t, { ...P, base: P.base / BIG }); return { head: HEAD.clone().multiplyScalar(BIG), hands: r.hands.map(h => h.clone().multiplyScalar(BIG)) }; };
+const bigSettle = (P, x, z) => { P.S.rig.set(x, 0, z); for (let i = 0; i < 400; i++) P.step(1 / 72, HEAD.clone().multiplyScalar(BIG), REST.map(h => h.clone().multiplyScalar(BIG))); P.base = P.S.rig.y; };
+test('Grand : marche 4 s, distance (m)', '> 1,4 × normal', cfg => {
+  const n = -(sim(cfg, { time: 4, setup: P => settled(P, 20, 0, 20), input: stroke }).S.rig.z - 20);
+  const C = bigCfg(cfg);
+  const b = -(sim(C, { time: 4, setup: P => bigSettle(P, 20, 20), input: bigInput(stroke) }).S.rig.z - 20);
+  return +(b / n).toFixed(2);
+}, v => v > 1.4);
+test('Grand : course, mains qui glissent (%)', '< 10', cfg => {
+  const C = bigCfg(cfg); let slid = 0, n = 0;
+  sim(C, { time: 3, setup: P => bigSettle(P, 20, 20), input: bigInput(run), probe: (t, P) => { if (P.S.hands.some(h => h.touching)) { n++; if (P.S.slideLeft > 0 && !P.S.hands.some(h => h.anchored)) slid++; } } });
+  return n ? Math.round(slid / n * 100) : 0;
+}, v => v < 10);
 test('Marche à 30 i/s : distance (m)', '> 3', cfg => {
   const P = sim(cfg, { dt: 1 / 30, time: 4, setup: P => settled(P, 20, 0, 20), input: stroke });
   return -(P.S.rig.z - 20);

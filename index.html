@@ -26,10 +26,10 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=12';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=13';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=12'; // la carte, le mannequin, l'ordinateur
-import { createNet } from './net.js?v=12';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=13'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=13';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
 const PX = "'Press Start 2P', monospace";
@@ -190,7 +190,7 @@ function setLook(av, look, color) {
   av.look = look;
   av.size = big ? BIG_SIZE : 1;
   av.root.scale.setScalar(AVATAR_SCALE * av.size);
-  av.balls.forEach(b => b.scale.setScalar(1 / av.size));      // les mains-boules gardent leur taille (celle de la physique)
+  av.balls.forEach(b => b.scale.setScalar(1));                 // les mains-boules grandissent avec le gorille (comme la physique)
   tintGorilla(av.root, big ? '#ff1a1a' : color, big ? 0.75 : 0.3);
 }
 
@@ -310,7 +310,7 @@ function poseGorilla(av, headPos, headQuat, hands) {
     const handQ = gripQ.clone().multiply(a.toGrip);          // orientation voulue de l'os de la main
     const handDir = Y_AXIS.clone().applyQuaternion(handQ);   // du poignet vers le centre de la boule
     // le poignet est au bas de la boule (la boule = la main qui collisionne)
-    const wrist = ball.clone().addScaledVector(handDir, -HAND_RADIUS);
+    const wrist = ball.clone().addScaledVector(handDir, -HAND_RADIUS * av.size);
 
     const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
     const d = wrist.clone().sub(shoulder);
@@ -373,6 +373,15 @@ function applyMyLook(look) {
   PCFG.HEAD_RADIUS = CFG.HEAD_RADIUS * playerSize;
   PCFG.BODY_RADIUS = CFG.BODY_RADIUS * playerSize;
   PCFG.BODY_DROP = CFG.BODY_DROP * playerSize;
+  // en grand, les mains sont plus grosses et les bras plus longs : tout ce qui se mesure en m ou en m/s grandit aussi,
+  // sinon la main « va trop vite » pour le petit seuil et glisse au lieu de pousser
+  PCFG.HAND_RADIUS = CFG.HAND_RADIUS * playerSize;
+  PCFG.SLIDE_MIN_SPEED = CFG.SLIDE_MIN_SPEED * playerSize;
+  PCFG.LIFT_SPEED = CFG.LIFT_SPEED * playerSize;
+  PCFG.RUN_MIN_SPEED = CFG.RUN_MIN_SPEED * playerSize;
+  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize;
+  PCFG.MAX_STEP = CFG.MAX_STEP * playerSize;
+  handMeshes.forEach(m => m.scale.setScalar(playerSize));
   if (avatar) setLook(avatar, look, ME.color);
 }
 
@@ -784,7 +793,7 @@ function tryGrab(i) {
       if (c.distanceTo(hp) - 0.25 * r.av.size <= HAND_RADIUS * playerSize + GRAB_REACH) { held[i] = { type: 'body', v: id }; return true; }
     }
   }
-  let best = null, bestD = HAND_RADIUS + GRAB_REACH;
+  let best = null, bestD = HAND_RADIUS * playerSize + GRAB_REACH;
   for (const e of things) { const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
   if (dummyRoot) {
     dummyRoot.updateMatrixWorld(true);
@@ -1317,7 +1326,7 @@ function updateKeypad(now) {
   handMeshes.forEach((m, i) => {
     const p = m.position;
     let hit = null;
-    if (p.y < KEYPAD.top + HAND_RADIUS + 0.05 && p.y > KEYPAD.top - 0.05)
+    if (p.y < KEYPAD.top + HAND_RADIUS * playerSize + 0.05 && p.y > KEYPAD.top - 0.05)
       hit = keys.find(k => Math.abs(p.x - k.x) < KEY_STEP / 2 && Math.abs(p.z - k.z) < KEY_STEP / 2) || null;
     if (hit && hit !== handKey[i] && now - handKeyTime[i] > 0.15) {
       pressKey(hit.label);
@@ -1394,7 +1403,7 @@ function typeDemoPose(t) {
   if (!k) return;
   // au-dessus de la touche, on descend dessus, on remonte
   const down = n < seq.length && f > 0.35 && f < 0.7;
-  const target = new THREE.Vector3(k.x, KEYPAD.top + (down ? HAND_RADIUS + 0.02 : 0.35), k.z);   // on effleure la touche (sans pousser sur le bureau)
+  const target = new THREE.Vector3(k.x, KEYPAD.top + (down ? HAND_RADIUS * playerSize + 0.02 : 0.35), k.z);   // on effleure la touche (sans pousser sur le bureau)
   if (!typeBase && t >= 0.5) typeBase = rig.position.clone();
   grips[1].position.copy(target).sub(playerSize !== 1 ? rig.position : (typeBase || rig.position)).divideScalar(playerSize);   // la manette est dans l'espace du joueur (agrandi en mode grand)
   grips[1].quaternion.identity();
