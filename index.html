@@ -797,10 +797,17 @@ function tryGrab(i) {
   for (const e of things) { const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
   if (dummyRoot) {
     dummyRoot.updateMatrixWorld(true);
+    // un bras ne s'attrape que si l'autre main tient déjà le corps ; sinon, toucher le bras attrape le corps
+    const bodyHeld = holdsBody(i, 'dummy');
     for (const a of Object.values(dummyArms)) {
       if (!a.attached) continue;
       const d = armDistance(a, hp);
-      if (d <= bestD) { best = { a }; bestD = d; }
+      if (d <= bestD) { best = bodyHeld ? { a } : { e: things[0] }; bestD = d; }
+    }
+    if (!bodyHeld && dummyTete && dummyTete.visible) {      // pareil pour la tête
+      const { c, r } = headInfo(dummyTete);
+      const d = c.distanceTo(hp) - r;
+      if (d <= bestD) { best = { e: things[0] }; bestD = d; }
     }
   }
   if (!best) return false;
@@ -901,18 +908,19 @@ function tryGrabHead(i) {
   for (const v of cands) {
     const t = victimTete(v);
     if (!t || !t.visible) continue;
-    const otherHead = o && o.type === 'head' && o.v === v, otherBody = o && o.type === 'body' && o.v === v;
-    if (!otherHead) {
-      const { c, r } = headInfo(t);
-      const d = c.distanceTo(hp) - r;
-      if (d <= reach && d < bestD) { best = { type: 'head', v }; bestD = d; }
-    }
+    // on ne peut attraper la tête que si l'autre main tient déjà le corps ; sinon, toucher la tête attrape le corps
+    const otherBody = holdsBody(i, v);
     const rm = remotes.get(v);
-    if (rm && !otherBody) {
+    const { c, r } = headInfo(t);
+    const dHead = c.distanceTo(hp) - r;
+    if (otherBody) {
+      if (dHead <= reach && dHead < bestD) { best = { type: 'head', v }; bestD = dHead; }
+    } else if (rm) {
       const tb = rm.av.bones.Torse.getWorldPosition(new THREE.Vector3());
-      const d = tb.distanceTo(hp) - 0.25 * rm.av.size;
-      if (d <= reach && (d < bestD || otherHead)) { best = { type: 'body', v }; bestD = d; }
+      const d = Math.min(tb.distanceTo(hp) - 0.25 * rm.av.size, dHead);
+      if (d <= reach && d < bestD) { best = { type: 'body', v }; bestD = d; }
     }
+    // (le mannequin sans corps tenu : c'est l'attrape normale, plus bas, qui prend le corps)
   }
   if (!best) return false;
   held[i] = best.type === 'head' ? { type: 'head', v: best.v, start: hp.clone() } : { type: 'body', v: best.v };
