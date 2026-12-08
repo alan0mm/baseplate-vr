@@ -492,6 +492,16 @@ function popFeedback(i) {
   try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.8, 90); } catch (e) { /* pas de vibration */ }
 }
 
+// vibration continue de la manette (force 0 à 1), renouvelée toutes les 50 ms
+const lastRumble = [0, 0];
+function rumble(i, k) {
+  const now = performance.now();
+  if (now - lastRumble[i] < 50) return;
+  lastRumble[i] = now;
+  if (window.rumbleLog) window.rumbleLog.push(+k.toFixed(2));   // pour vérifier en démo
+  try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(Math.min(1, k), 60); } catch (e) { /* pas de vibration */ }
+}
+
 // petit bruit de pas quand une main touche le sol (hauteur au hasard entre 0,85 et 1,15)
 let stepBuf = null;
 const wasTouching = [false, false], lastStep = [0, 0];
@@ -633,6 +643,7 @@ function releaseGrab(i) {
   const h = held[i];
   if (!h) return;
   held[i] = null;
+  if (h.type === 'head') unstretchHead(victimTete(h.v));   // la tête reprend sa place
   if (h.type === 'head' || h.type === 'body') return;   // lâché avant d'avoir arraché : rien ne se passe
   if (h.type === 'arm') { if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
@@ -666,6 +677,11 @@ function updatePulls(now) {
       const d = target.clone().sub(sh), max = ARM_LEN + RIP_EXTRA - 0.01;
       if (d.length() > max) target.copy(sh).addScaledVector(d.normalize(), max);
     }
+    {                                  // plus le bras est tendu, plus la manette vibre
+      const L = target.distanceTo(h.a.upper.getWorldPosition(new THREE.Vector3()));
+      const k = THREE.MathUtils.clamp((L - 0.85 * ARM_LEN) / (ARM_LEN + RIP_EXTRA - 0.85 * ARM_LEN), 0, 1);
+      if (k > 0) rumble(i, holdsBody(i, 'dummy') ? 0.1 + 0.9 * k * k : 0.15);
+    }
     if (pullArm(h.a, target)) {
       const e = ripArm(h.a, target);
       grabThing(i, e);                 // il reste dans la main
@@ -678,7 +694,7 @@ function updatePulls(now) {
 // ---------- Décapitation (seulement le grand gorille rouge, OPTION 2) ----------
 // On attrape une tête avec la gâchette et on tire d'un coup : la tête saute (pas de sang),
 // devient un objet qu'on peut lancer, et repousse 5 secondes plus tard.
-const PULL_HEAD = 0.3;                 // de combien il faut tirer (m)
+const PULL_HEAD = 0.45;               // de combien il faut tirer (m)
 const HEAD_REGROW = 5000, HEAD_LIFE = 20000;   // ms
 const headless = [];                   // têtes cachées en attendant qu'elles repoussent
 const _hbox = new THREE.Box3();
@@ -743,12 +759,30 @@ function loseMyHead() {                // c'est moi qui me fais décapiter : je 
   phys.respawn();
   [0, 1].forEach(i => { held[i] = null; try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 300); } catch (e) { } });
 }
+// la tête résiste : elle suit un peu la main (le cou s'étire) avant de lâcher
+function stretchHead(t, offWorld) {
+  if (!t.userData.rest) t.userData.rest = t.position.clone();
+  t.position.copy(t.userData.rest);
+  t.parent.updateWorldMatrix(true, false);
+  const w = t.parent.localToWorld(t.userData.rest.clone()).add(offWorld);
+  t.position.copy(t.parent.worldToLocal(w));
+}
+function unstretchHead(t) { if (t && t.userData.rest) t.position.copy(t.userData.rest); }
 function pullHead(i, h, now) {
   const t = victimTete(h.v);
-  if (!t || !t.visible) { held[i] = null; return; }
-  if (!holdsBody(i, h.v)) return;      // il faut tenir le corps avec l'autre main
-  if (handMeshes[i].position.distanceTo(h.start) < PULL_HEAD) return;
-  const e = popHead(t, 'head-' + (net.myId || 'solo') + '-' + (++headCount));
+  if (!t || !t.visible) { unstretchHead(t); held[i] = null; return; }
+  const pull = handMeshes[i].position.clone().sub(h.start);
+  if (!holdsBody(i, h.v)) {            // il faut tenir le corps avec l'autre main : sinon la tête ne bouge pas
+    unstretchHead(t);
+    if (pull.length() > 0.1) rumble(i, 0.15);
+    return;
+  }
+  const k = Math.min(1, pull.length() / PULL_HEAD);
+  stretchHead(t, pull.clone().multiplyScalar(0.3));   // le cou s'étire à 30 % du geste
+  rumble(i, 0.1 + 0.9 * k * k);        // vibre de plus en plus fort
+  if (k < 1) return;
+  const e = popHead(t, 'head-' + (net.myId || 'solo') + '-' + (++headCount));   // elle part d'où le cou l'avait tirée
+  unstretchHead(t);
   grabThing(i, e);
   held[i].trail.push({ t: now, p: e.prop.pos.clone() });
   popFeedback(i);
@@ -1191,6 +1225,7 @@ const SPAWN = DEMO && new URLSearchParams(location.search).get('spawn');
 if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0, sz); }
 if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
+if (DEMO) window.rumbleLog = [];
 if (DEMO) { Object.assign(window.dbg, { tryGrabHead, popHead, headInfo }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
