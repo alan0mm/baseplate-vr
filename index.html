@@ -538,7 +538,7 @@ function stepSound(i) {
 // ---------- Sang (style dessin animé) : gouttes qui volent, taches au sol qui s'effacent ----------
 // Inspiré des vidéos : sang très foncé, taches irrégulières avec plein de petites gouttes autour,
 // le moignon continue de couler, les objets arrachés gouttent, et les mains deviennent rouges.
-const BLOOD_MAX = 400;
+const BLOOD_MAX = 700;
 const bloodMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.018, 0),
   new THREE.MeshStandardMaterial({ color: 0x4a0000, roughness: 0.2 }), BLOOD_MAX);
 bloodMesh.frustumCulled = false; bloodMesh.count = 0; scene.add(bloodMesh);
@@ -570,6 +570,23 @@ function bloodBurst(p, n = 40) {
 }
 // un point qui saigne pendant un moment (moignon du cou ou de l'épaule, tête ou bras arrachés)
 function addBleeder(obj, local, secs, rate) { bleeders.push({ obj, local: local.clone(), until: performance.now() + secs * 1000, rate, acc: 0 }); }
+// une goutte qui tombe sur une tache déjà là : la tache s'agrandit (au lieu d'en faire une nouvelle)
+const SPLAT_MAX = 0.45;
+function growSplat(p, n, big = 1) {
+  let best = null, bd = Infinity;
+  for (const o of splats) {
+    if (o.userData.n.dot(n) < 0.9) continue;
+    const d = o.position.distanceTo(p);
+    if (d < o.scale.x * 0.9 && d < bd) { best = o; bd = d; }
+  }
+  if (!best) return false;
+  const s = best.scale.x, add = 0.03 * big;
+  best.scale.setScalar(Math.min(SPLAT_MAX, Math.sqrt(s * s + add * add)));
+  best.position.lerp(p, 0.08).addScaledVector(n, 0);                        // elle s'étale un peu vers la goutte
+  best.userData.born = performance.now();                                   // et reste plus longtemps
+  best.material.opacity = 1;
+  return true;
+}
 function addSplat(p, n, big = 1) {
   const m = new THREE.Mesh(splatGeo, splatMats[Math.floor(Math.random() * splatMats.length)].clone());
   m.position.copy(p).addScaledVector(n, 0.004 + Math.random() * 0.002);
@@ -577,6 +594,7 @@ function addSplat(p, n, big = 1) {
   m.rotateZ(Math.random() * Math.PI * 2);
   m.scale.setScalar((0.035 + Math.random() * 0.08) * big);
   m.userData.born = performance.now();
+  m.userData.n = n.clone();
   m.renderOrder = 1;
   scene.add(m); splats.push(m);
   if (splats.length > 220) { const o = splats.shift(); scene.remove(o); o.material.dispose(); }
@@ -603,7 +621,7 @@ function updateBlood(dt) {
     const d = drops[k];
     d.v.y -= 9.8 * dt; d.p.addScaledVector(d.v, dt);
     const hit = phys.deepest(d.p, 0.015);
-    if (hit || d.p.y < -30) { if (hit && Math.random() < 0.35) addSplat(hit.point, hit.normal, d.s > 1.2 ? 1.6 : 1); drops.splice(k, 1); }
+    if (hit || d.p.y < -30) { if (hit) { const big = d.s > 1.2 ? 1.6 : 1; if (!growSplat(hit.point, hit.normal, big) && Math.random() < 0.5) addSplat(hit.point, hit.normal, big); } drops.splice(k, 1); }
   }
   handMeshes.forEach((m, i) => {
     if (!m.userData.cleanColor) return;
@@ -699,8 +717,8 @@ function ripArm(a, target) {
   const e = { id: 'arm-' + a.side, prop, root, drop: 0, arm: a };
   things.push(e);
   placeThing(e);
-  bloodBurst(shoulder, 60);
-  addBleeder(a.torso, a.upperPos, 4, 12);                // l'épaule coule
+  bloodBurst(shoulder, 120);
+  addBleeder(a.torso, a.upperPos, 5, 25);                // l'épaule coule
   addBleeder(root, new THREE.Vector3(0, 0, 0), 6, 10);    // le bras arraché goutte
   return e;
 }
@@ -910,8 +928,8 @@ function popHead(tete, id) {
   const e = { id, prop, root, drop: 0, head: true, born: performance.now() };
   things.push(e);
   placeThing(e);
-  bloodBurst(c.clone().add(new THREE.Vector3(0, -r, 0)), 80);   // ça gicle du cou
-  addBleeder(tete.parent, tete.userData.rest || tete.position, 5, 14);   // le cou coule
+  bloodBurst(c.clone().add(new THREE.Vector3(0, -r, 0)), 160);   // ça gicle du cou
+  addBleeder(tete.parent, tete.userData.rest || tete.position, 6, 30);   // le cou coule
   addBleeder(root, new THREE.Vector3(0, -r, 0), 8, 10);   // la tête goutte
   return e;
 }
