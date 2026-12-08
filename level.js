@@ -231,6 +231,10 @@ export const DUMMY = { pos: [1.5, 0, -2.5], yaw: Math.atan2(-1.5, 2.5) };
 export const KEYPAD = { x: -2.3, z: -2.3, top: 0.75, size: 0.9, width: 1.1 };   // 5 colonnes de touches
 add(KEYPAD.x, KEYPAD.top / 2, KEYPAD.z, KEYPAD.width, KEYPAD.top, KEYPAD.size, ROCK);
 
+// ---------- Le petit bureau des modes de jeu (à gauche de l'ordinateur) : BE THE MONSTER / INFECTION ----------
+export const MODE_DESK = { x: -3.75, z: -2.3, top: 0.75, width: 0.9, size: 0.7 };
+add(MODE_DESK.x, MODE_DESK.top / 2, MODE_DESK.z, MODE_DESK.width, MODE_DESK.top, MODE_DESK.size, PINK);
+
 export function solidOf([cx, cy, cz, sx, sy, sz], V3) {
   return { min: new V3(cx - sx / 2, cy - sy / 2, cz - sz / 2), max: new V3(cx + sx / 2, cy + sy / 2, cz + sz / 2) };
 }

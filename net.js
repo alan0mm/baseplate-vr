@@ -30,9 +30,11 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
     N.myId = null;
   }
 
-  N.join = code => {
+  // code = ce qu'on affiche ; key = la vraie salle (le code + le mode de jeu : chaque mode a ses salles)
+  N.join = (code, key) => {
     reset();
     N.code = String(code);
+    N.key = String(key || code);
     if (!window.Peer) { setStatus('erreur : réseau pas chargé'); return; }
     claim();
   };
@@ -42,7 +44,7 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
   function claim() {
     const g = ++gen;
     setStatus('connexion…');
-    const p = peer = new window.Peer(PREFIX + N.code);
+    const p = peer = new window.Peer(PREFIX + N.key);
     p.on('open', id => {
       if (g !== gen) return;
       N.isHost = true; N.myId = id;
@@ -63,7 +65,7 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
     p.on('open', id => {
       if (g !== gen) return;
       N.myId = id;
-      N.host = p.connect(PREFIX + N.code, { reliable: true });
+      N.host = p.connect(PREFIX + N.key, { reliable: true });
       wire(N.host, g);
     });
     p.on('error', err => {
@@ -83,11 +85,13 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
   function wire(c, g) {
     c.on('open', () => {
       if (g !== gen) return;
+      N.lastRecv = Date.now();
       if (N.isHost) { N.conns.set(c.peer, c); onPeerJoin && onPeerJoin(c.peer); }
       else setStatus('connecté');
     });
     c.on('data', msg => {
       if (g !== gen || !msg || typeof msg !== 'object') return;
+      N.lastRecv = Date.now();
       if (N.isHost) {
         msg.from = c.peer;                                  // l'hôte sait qui parle
         N.conns.forEach((o, id) => { if (id !== c.peer && o.open) o.send(msg); });
@@ -123,5 +127,17 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
     if (c && c.open) c.send(msg);
   };
   N.online = () => !!N.myId && (N.isHost || (N.host && N.host.open));
+
+  // l'hôte ne répond plus du tout (casque éteint, wifi coupé) alors que la connexion a l'air ouverte :
+  // au bout de 15 s sans rien recevoir, on considère qu'il est parti et quelqu'un reprend la salle
+  N.lastRecv = 0;
+  setInterval(() => {
+    if (N.isHost || !N.code || !N.host || !N.host.open) return;
+    if (Date.now() - N.lastRecv < 15000) return;
+    setStatus('l’hôte ne répond plus, on reprend…');
+    reset();
+    const g2 = ++gen;
+    setTimeout(() => { if (g2 === gen && N.code) claim(); }, 200 + Math.random() * 800);
+  }, 1000);
   return N;
 }
