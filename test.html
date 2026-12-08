@@ -1,12 +1,12 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><title>Tests physique</title>
 <script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }</script>
 <style>body{font:14px monospace;background:#111;color:#ddd;padding:12px} .ok{color:#6d6} .ko{color:#f66} td{padding:2px 10px}</style>
 </head><body><h3>Tests physique : ancienne vs nouvelle (joueur) + mannequin</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=8';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=8';
+import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=10';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=10';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);

@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="utf-8">
@@ -23,10 +23,10 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG } from './physics.js?v=8';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=10';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=8'; // la carte, le mannequin, l'ordinateur
-import { createNet } from './net.js?v=8';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, solidOf } from './level.js?v=10'; // la carte, le mannequin, l'ordinateur
+import { createNet } from './net.js?v=10';          // le multijoueur
 
 const HAND_RADIUS = CFG.HAND_RADIUS;
 const HAND_SPREAD = 0.06;  // chaque main est décalée de ça vers l'extérieur (m)
@@ -171,6 +171,7 @@ function tintGorilla(root, color, amount = 0.3) {
   const c = new THREE.Color(color);
   root.traverse(o => {
     if (!o.isMesh) return;
+    if (!/Fourrure/.test(o.material.name)) return;    // seulement la fourrure : la peau beige, les yeux et les sourcils ne changent jamais
     if (!o.userData.base) { o.material = o.material.clone(); o.userData.base = o.material.color.clone(); }
     o.material.color.copy(o.userData.base).lerp(c, amount);
   });
@@ -376,7 +377,8 @@ const FOOT = 0.55 * AVATAR_SCALE;   // le bas du torse est 0,55 au-dessus de l'o
 const ARM_LEN = ARM_CFG.BALLS[ARM_CFG.BALLS.length - 1][1];   // épaule → centre de la boule (m)
 const RIP_EXTRA = 0.15;             // le bras s'étire de ça avant de s'arracher (m)
 let dummyRoot = null;
-const dummyArms = {};               // G et D : os, longueurs, pose debout, encore attaché ou pas
+let dummyTete = null;                // l'os de la tête du mannequin (pour la décapitation)
+const dummyArms = {};             // G et D : os, longueurs, pose debout, encore attaché ou pas
 const things = [{ id: 'dummy', prop: dummy, root: null, drop: FOOT }];   // tout ce qu'on attrape et lance
 
 // les morceaux d'un os (sauf la boule d'épaule) dans un groupe qu'on peut étirer
@@ -434,6 +436,7 @@ function buildDummy(root) {
   });
   scene.add(root);
   dummyRoot = root;
+  dummyTete = bones.Tete || null;
   things[0].root = root;
 }
 
@@ -563,6 +566,7 @@ function grabThing(i, e) {
 }
 function tryGrab(i) {
   if (held[i]) releaseGrab(i);
+  if (ME.look === 'big' && tryGrabHead(i)) return true;   // le grand gorille rouge attrape les têtes
   const hp = handMeshes[i].position;
   let best = null, bestD = HAND_RADIUS + GRAB_REACH;
   for (const e of things) { const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
@@ -590,6 +594,7 @@ function releaseGrab(i) {
   const h = held[i];
   if (!h) return;
   held[i] = null;
+  if (h.type === 'head') return;       // lâché avant d'avoir arraché : rien ne se passe
   if (h.type === 'arm') { if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
   if (h.trail.length >= 2) {
@@ -613,6 +618,7 @@ function updateHeld(now) {
 // les bras tirés suivent la main (après avoir placé le mannequin) ; trop loin → arrachés
 function updatePulls(now) {
   held.forEach((h, i) => {
+    if (h && h.type === 'head') { pullHead(i, h, now); return; }
     if (!h || h.type !== 'arm') return;
     if (!h.a.attached) { held[i] = null; return; }
     const target = handMeshes[i].position.clone().add(h.off);
@@ -625,6 +631,88 @@ function updatePulls(now) {
     }
   });
 }
+// ---------- Décapitation (seulement le grand gorille rouge, OPTION 2) ----------
+// On attrape une tête avec la gâchette et on tire d'un coup : la tête saute (pas de sang),
+// devient un objet qu'on peut lancer, et repousse 5 secondes plus tard.
+const PULL_HEAD = 0.3;                 // de combien il faut tirer (m)
+const HEAD_REGROW = 5000, HEAD_LIFE = 20000;   // ms
+const headless = [];                   // têtes cachées en attendant qu'elles repoussent
+const _hbox = new THREE.Box3();
+let headCount = 0;
+function headInfo(tete) {
+  tete.updateWorldMatrix(true, true);
+  _hbox.setFromObject(tete);
+  const s = _hbox.getSize(new THREE.Vector3());
+  return { c: _hbox.getCenter(new THREE.Vector3()), r: THREE.MathUtils.clamp(Math.min(s.x, s.y, s.z) / 2, 0.06, 0.3) };
+}
+function victimTete(v) {
+  if (v === 'dummy') return dummyTete;
+  if (v === net.myId) return avatar ? avatar.bones.Tete : null;
+  const r = remotes.get(v);
+  return r ? r.av.bones.Tete : null;
+}
+function tryGrabHead(i) {
+  const hp = handMeshes[i].position;
+  const cands = [];
+  if (dummyRoot && dummyTete) cands.push('dummy');
+  remotes.forEach((r, id) => cands.push(id));
+  let best = null, bestD = Infinity;
+  for (const v of cands) {
+    const t = victimTete(v);
+    if (!t || !t.visible) continue;
+    const { c, r } = headInfo(t);
+    const d = c.distanceTo(hp) - r;
+    if (d <= HAND_RADIUS * playerSize + GRAB_REACH && d < bestD) { best = v; bestD = d; }
+  }
+  if (!best) return false;
+  held[i] = { type: 'head', v: best, start: hp.clone() };
+  return true;
+}
+// la tête devient un objet : une copie de la tête là où elle était, et l'originale disparaît
+function popHead(tete, id) {
+  const { c, r } = headInfo(tete);
+  const clone = tete.clone(true);
+  clone.traverse(o => { if (o.isMesh) { o.visible = true; o.frustumCulled = false; } });
+  clone.visible = true;
+  tete.matrixWorld.decompose(clone.position, clone.quaternion, clone.scale);
+  const root = new THREE.Group();
+  root.position.copy(c);
+  scene.add(root, clone);
+  root.updateMatrixWorld(true); clone.updateMatrixWorld(true);
+  root.attach(clone);
+  const prop = createProp(solids, [c.x, c.y, c.z], 0, { ...PROP_CFG, RIGHTING: 0, BALLS: [[0, 0, 0, r]] });
+  tete.visible = false;
+  headless.push({ tete, until: performance.now() + HEAD_REGROW });
+  const e = { id, prop, root, drop: 0, head: true, born: performance.now() };
+  things.push(e);
+  placeThing(e);
+  return e;
+}
+function loseMyHead() {                // c'est moi qui me fais décapiter : je repars au départ
+  phys.respawn();
+  [0, 1].forEach(i => { held[i] = null; try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 300); } catch (e) { } });
+}
+function pullHead(i, h, now) {
+  const t = victimTete(h.v);
+  if (!t || !t.visible) { held[i] = null; return; }
+  if (handMeshes[i].position.distanceTo(h.start) < PULL_HEAD) return;
+  const e = popHead(t, 'head-' + (net.myId || 'solo') + '-' + (++headCount));
+  grabThing(i, e);
+  held[i].trail.push({ t: now, p: e.prop.pos.clone() });
+  popFeedback(i);
+  net.send({ t: 'behead', v: h.v, id: e.id, p: r3(e.prop.pos), q: r3(e.prop.quat) });
+}
+// les têtes repoussent ; les têtes par terre disparaissent au bout d'un moment
+function updateHeads() {
+  const now = performance.now();
+  for (let k = headless.length - 1; k >= 0; k--) if (now > headless[k].until) { headless[k].tete.visible = true; headless.splice(k, 1); }
+  for (let k = things.length - 1; k >= 0; k--) {
+    const e = things[k];
+    if (!e.head || e.prop.held || now - e.born < HEAD_LIFE) continue;
+    scene.remove(e.root); things.splice(k, 1); remoteHolder.delete(e.id);
+  }
+}
+
 [0, 1].forEach(i => {
   const c = renderer.xr.getController(i);
   c.addEventListener('connected', e => { inputSources[i] = e.data; });
@@ -755,6 +843,17 @@ function onNet(m) {
     e.prop.held = true;
     remoteHolder.set(e.id, from);
     e.net = m;
+  } else if (m.t === 'behead') {
+    // quelqu'un a arraché une tête (peut-être la mienne !)
+    if (typeof m.id !== 'string' || !/^head-/.test(m.id) || findThing(m.id) || !Array.isArray(m.p)) return;
+    const t = victimTete(m.v);
+    if (!t || !t.visible) return;
+    const e = popHead(t, m.id);
+    applyPose(e, m);
+    e.prop.held = true;
+    remoteHolder.set(e.id, from);
+    e.net = m;
+    if (m.v === net.myId) loseMyHead();
   } else if (m.t === 'snap' || m.t === 'sync') {
     // en arrivant dans une salle, c'est l'état de la salle qui compte : les bras qu'elle a encore sont recollés
     if (m.t === 'snap' && Array.isArray(m.things)) {
@@ -782,7 +881,7 @@ setInterval(() => {
   held.forEach((h, i) => {
     if (!h) return;
     if (h.type === 'prop') msg.hold.push(poseOf(h.e));
-    else msg.pull = { s: h.a.side, t: r3(handMeshes[i].position.clone().add(h.off)) };
+    else if (h.type === 'arm') msg.pull = { s: h.a.side, t: r3(handMeshes[i].position.clone().add(h.off)) };
   });
   net.send(msg);
   if (net.isHost && ++syncTick % 10 === 0) net.send({ t: 'sync', things: things.filter(e => !e.prop.held).map(poseOf) });
@@ -944,6 +1043,7 @@ function demoPose(t) {
   if (GRAB_DEMO) grabDemoPose(t);
   if (RIP_DEMO) ripDemoPose(t);
   if (TYPE_DEMO) typeDemoPose(t);
+  if (BEHEAD_DEMO) beheadDemoPose(t);
   grips.forEach(g => { g.updateMatrix(); g.visible = true; }); // en VR, three.js le fait lui-même
   const cam = new URLSearchParams(location.search).get('cam');   // ?cam=x,y,z,visée x,y,z
   if (cam) { const c = cam.split(',').map(Number); demoCam.position.set(c[0], c[1], c[2]); demoCam.lookAt(c[3], c[4], c[5]); }
@@ -971,7 +1071,7 @@ function grabDemoEvents(t) {
 const RIP_DEMO = DEMO && new URLSearchParams(location.search).has('rip');
 // ?demo&type=1234 : la main droite tape le code sur l'ordinateur du lobby puis appuie sur OK
 const TYPE_DEMO = DEMO && new URLSearchParams(location.search).get('type');
-const DET = GRAB_DEMO || RIP_DEMO || !!TYPE_DEMO;     // démo à pas fixes
+const DET = GRAB_DEMO || RIP_DEMO || !!TYPE_DEMO || (DEMO && new URLSearchParams(location.search).has('behead'));     // démo à pas fixes
 if (TYPE_DEMO) phys.S.rig.set(KEYPAD.x + 0.1, 0, KEYPAD.z + 1.0);    // devant l'ordinateur
 let typeBase = null;                   // position du joueur au début (la manette ne dépend pas d'où il est)
 function typeDemoPose(t) {
@@ -991,11 +1091,39 @@ function typeDemoPose(t) {
   grips[0].position.set(-0.45, 1.25, 0.1);           // la main gauche reste sur le côté
   grips[0].quaternion.identity();
 }
+// ?demo&behead : en grand gorille rouge, la main droite attrape la tête du mannequin, l'arrache et la lance
+const BEHEAD_DEMO = DEMO && new URLSearchParams(location.search).has('behead');
+let bhPlan = null, bhState = 0;
+function beheadDemoPose(t) {
+  if (!dummyRoot || !dummyTete) return;
+  if (!bhPlan) {
+    placeThing(things[0]);
+    const c = headInfo(dummyTete).c;
+    const toPlayer = rig.position.clone().sub(dummy.pos).setY(0).normalize();
+    bhPlan = { from: rig.position.clone().add(new THREE.Vector3(0.4, 1.6, -0.5)), start: c.clone(),
+      pull: c.clone().addScaledVector(toPlayer, 0.6).add(new THREE.Vector3(0, 0.5, 0)) };
+    bhPlan.throwTo = bhPlan.pull.clone().add(new THREE.Vector3(0.9, 0.6, 0));
+  }
+  const P = bhPlan, sm = k => k * k * (3 - 2 * k), c = (a, b) => THREE.MathUtils.clamp((t - a) / (b - a), 0, 1);
+  let target;
+  if (t < 0.6) target = P.from.clone().lerp(P.start, sm(c(0, 0.6)));
+  else if (t < 1.4) target = P.start.clone().lerp(P.pull, sm(c(0.6, 1.4)));
+  else target = P.pull.clone().lerp(P.throwTo, c(1.4, 1.9));
+  grips[1].position.copy(target).sub(rig.position).divideScalar(playerSize);
+  grips[1].quaternion.identity();
+}
+function beheadDemoEvents(t) {
+  if (bhState === 0 && t >= 0.6) { console.log('démo : attrape la tête =', tryGrab(1), held[1]?.type); bhState = 1; }
+  if (bhState === 1 && !dummyTete.visible) { console.log('démo : tête arrachée à t =', t.toFixed(3)); bhState = 2; }
+  if (bhState >= 1 && bhState < 3 && t >= 1.9) { releaseGrab(1); bhState = 3; }
+}
 let ripPlan = null, ripState = 0;
 // ?demo&spawn=x,z : démarrer ailleurs (pour voir deux joueurs côte à côte)
 const SPAWN = DEMO && new URLSearchParams(location.search).get('spawn');
 if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0, sz); }
 if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder });
+if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
+if (DEMO) { Object.assign(window.dbg, { tryGrabHead, popHead, headInfo }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
   if (!ripPlan) {
@@ -1048,6 +1176,7 @@ renderer.setAnimationLoop(() => {
   handMeshes.forEach((m, i) => m.position.copy(S.hands[i].display));
   if (demo && GRAB_DEMO && !frozen) grabDemoEvents(demoT);
   if (demo && RIP_DEMO && !frozen && dummyRoot) ripDemoEvents(demoT);
+  if (demo && BEHEAD_DEMO && !frozen && dummyRoot) beheadDemoEvents(demoT);
   const now = demo && DET ? demoT : clock.elapsedTime;
   updateHeld(now);
   if (!frozen) things.forEach(e => e.prop.step(DET ? 1 / 60 : dt));
@@ -1055,6 +1184,7 @@ renderer.setAnimationLoop(() => {
   things.forEach(placeThing);
   updatePulls(now);
   updateRemotePulls();
+  updateHeads();
   updateKeypad(clock.elapsedTime);
   updateAvatar();
   const fp = demo && new URLSearchParams(location.search).has('fp');   // ?demo&fp : vue à la 1re personne
