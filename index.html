@@ -262,7 +262,7 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
     const bFlat = new THREE.Vector3(0, 0, 1).applyQuaternion(toLocal);
     bFlat.addScaledVector(bLong, -bFlat.dot(bLong)).normalize();
     const gLong = WRIST_DIR.clone().negate();
-    const gFlat = new THREE.Vector3(s === 'G' ? 1 : -1, 0, 0);   // perpendiculaire à gLong
+    const gFlat = new THREE.Vector3(0, -1, -1).normalize();   // la paume regarde vers le bas et l'avant (perpendiculaire à gLong)
     const mB = new THREE.Matrix4().makeBasis(bLong, bFlat, new THREE.Vector3().crossVectors(bLong, bFlat));
     const mG = new THREE.Matrix4().makeBasis(gLong, gFlat, new THREE.Vector3().crossVectors(gLong, gFlat));
     a.toGrip = new THREE.Quaternion().setFromRotationMatrix(mG.multiply(mB.transpose())); // os → manette
@@ -1554,7 +1554,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 22;
+const GAME_VERSION = 23;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
