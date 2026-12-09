@@ -1244,6 +1244,8 @@ camera.add(blackout);
 if (!camera.parent) scene.add(camera);
 function loseMyHead() {                // c'est moi qui me fais décapiter
   deadUntil = performance.now() + RESPAWN_DELAY;
+  // Be the monster : je préviens l'arbitre que je suis mort (quand tous les gorilles le sont, on refait une manche)
+  if (TAG.mode === 'monster' && TAG.phase === 'play' && net.online()) { if (net.isHost) hostDead(net.myId); else net.send({ t: 'died' }); }
   [0, 1].forEach(i => { held[i] = null; try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 300); } catch (e) { } });
 }
 function respawnDummy() {
@@ -1485,6 +1487,8 @@ function onNet(m) {
       const near = by && v && by.hands.some(h => h.ball.distanceTo(v.head) < 1.6);
       if (near) hostTag(from, m.v);
     }
+  } else if (m.t === 'died') {
+    if (net.isHost) hostDead(from);
   } else if (m.t === 'full') {
     if (net.isHost) return;
     if (publicN) joinPublic(publicN + 1);                      // salle publique pleine : on essaie la suivante
@@ -1544,14 +1548,19 @@ const TAG_GRACE = 3000, TAG_END = 5000, TAG_REACH = 0.22;
 // le mode choisi au bureau (appliqué au prochain code)
 let pickedMode = /^(monster|infection)$/.test(new URLSearchParams(location.search).get('mode') || '') ? new URLSearchParams(location.search).get('mode') : 'infection';
 const TAG = { mode: 'infection', round: 0, phase: 'wait', it: new Set(), graceUntil: 0, endUntil: 0, last: null, sentAt: 0,
-  roundStart: 0, roundEndAt: 0, win: null, stats: new Map(), scores: [], warned: new Set() };
+  roundStart: 0, roundEndAt: 0, win: null, stats: new Map(), scores: [], warned: new Set(),
+  dead: new Set(), lastMonster: null };   // Be the monster : les gorilles morts pendant la manche
 const ROUND_TIME = 180000;             // une manche dure 3 minutes au plus : après, les survivants gagnent
 const NAME_MAX = 12;
-let nameEdit = null;                   // null = on tape un code ; sinon : le nom en train d'être tapé
+let codeFresh = false;                 // vrai juste après avoir rejoint une salle : taper efface l'ancien code
+let nameEdit = null;                  // null = on tape un code ; sinon : le nom en train d'être tapé
 const VOICE = { stream: null, on: false, out: new Map(), inc: new Map(), me: null };   // le chat vocal
 const clock2 = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-const isIt = id => TAG.phase !== 'wait' && TAG.it.has(id);
+// en Infection, TAG.it = les chats ; en Be the monster, TAG.it = le monstre (un seul)
+const isIt = id => TAG.mode === 'infection' && TAG.phase !== 'wait' && TAG.it.has(id);
 const iAmIt = () => !!net.myId && isIt(net.myId);
+const isMonster = id => TAG.mode === 'monster' && TAG.phase !== 'wait' && TAG.it.has(id);
+const iAmMonster = () => !!net.myId && isMonster(net.myId);
 const roomIds = () => [net.myId, ...remotes.keys()].filter(Boolean);
 const nameOf = id => id === net.myId ? ME.name : (remotes.get(id)?.name || '?');
 
@@ -1561,14 +1570,30 @@ function hostTagTick(now) {
   const ids = roomIds();
   let changed = false;
   for (const id of [...TAG.it]) if (!ids.includes(id)) { TAG.it.delete(id); changed = true; }   // il est parti
-  if (ids.length < 2 || TAG.mode !== 'infection') {   // Be the monster : pas de manches
-    if (TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); changed = true; }
-  } else if (TAG.phase === 'wait' || (TAG.phase === 'end' && now > TAG.endUntil)) {
-    TAG.round++; TAG.phase = 'play'; TAG.last = null; TAG.win = null;
-    TAG.it = new Set([ids[Math.floor(Math.random() * ids.length)]]);
+  for (const id of [...TAG.dead]) if (!ids.includes(id)) { TAG.dead.delete(id); changed = true; }
+  const monster = TAG.mode === 'monster';
+  // Be the monster : le monstre est parti en pleine manche → on recommence avec un autre monstre
+  const lostMonster = monster && TAG.phase === 'play' && TAG.it.size === 0;
+  if (ids.length < 2) {                                // tout seul : pas de manche (en Be the monster, A change de forme)
+    if (TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); TAG.dead.clear(); changed = true; }
+  } else if (TAG.phase === 'wait' || (TAG.phase === 'end' && now > TAG.endUntil) || lostMonster) {
+    TAG.round++; TAG.phase = 'play'; TAG.last = null; TAG.win = null; TAG.dead = new Set();
+    // un joueur au hasard (en Be the monster : si possible pas le même que la dernière fois)
+    const pool = monster && ids.length > 1 ? ids.filter(id => id !== TAG.lastMonster) : ids;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    TAG.it = new Set([pick]);
+    if (monster) TAG.lastMonster = pick;
     TAG.graceUntil = now + TAG_GRACE;
     TAG.roundStart = now; TAG.roundEndAt = now + TAG_GRACE + ROUND_TIME;
     changed = true;
+  } else if (TAG.phase === 'play' && monster) {
+    const prey = ids.filter(id => !TAG.it.has(id));
+    if (prey.every(id => TAG.dead.has(id))) { TAG.phase = 'end'; TAG.win = 'monster'; TAG.endUntil = now + TAG_END; changed = true; }
+    else if (now > TAG.roundEndAt) {
+      // le temps est fini : les gorilles encore en vie ont gagné
+      prey.filter(id => !TAG.dead.has(id)).forEach(id => { const s = statOf(id); s.wins++; s.best = Math.max(s.best, now - TAG.roundStart); });
+      TAG.phase = 'end'; TAG.win = 'surv'; TAG.endUntil = now + TAG_END; changed = true;
+    }
   } else if (TAG.phase === 'play') {
     if (TAG.it.size === 0) { TAG.it.add(ids[Math.floor(Math.random() * ids.length)]); TAG.graceUntil = now + TAG_GRACE; changed = true; }
     else if (ids.every(id => TAG.it.has(id))) { TAG.phase = 'end'; TAG.win = 'it'; TAG.endUntil = now + TAG_END; changed = true; }
@@ -1592,12 +1617,23 @@ function scoreList() {
 function sendTagState(now) {
   TAG.sentAt = now;
   const m = { t: 'tagst', mode: TAG.mode, round: TAG.round, phase: TAG.phase, it: [...TAG.it], grace: Math.max(0, TAG.graceUntil - now),
-    end: Math.max(0, TAG.endUntil - now), last: TAG.last, left: Math.max(0, TAG.roundEndAt - now), win: TAG.win, sc: scoreList() };
+    end: Math.max(0, TAG.endUntil - now), last: TAG.last, left: Math.max(0, TAG.roundEndAt - now), win: TAG.win, sc: scoreList(),
+    dead: [...TAG.dead] };
   applyTagState(m);                 // l'hôte s'applique son propre état…
   net.send(m);                      // …et l'envoie à tous
 }
+// (hôte) Be the monster : un gorille est mort (décapité par le monstre)
+function hostDead(v, now = performance.now()) {
+  if (TAG.mode !== 'monster' || TAG.phase !== 'play' || TAG.it.has(v) || TAG.dead.has(v) || !roomIds().includes(v)) return;
+  TAG.dead.add(v);
+  TAG.last = { by: [...TAG.it][0], v, round: TAG.round };
+  statOf(TAG.last.by).tags++;                                    // le monstre compte ses victimes
+  const sv = statOf(v); sv.best = Math.max(sv.best, now - TAG.roundStart);
+  sendTagState(now);
+}
 // (hôte) quelqu'un dit avoir touché quelqu'un
 function hostTag(by, v, now = performance.now()) {
+  if (TAG.mode !== 'infection') return;
   if (TAG.phase !== 'play' || now < TAG.graceUntil) return;
   if (!TAG.it.has(by) || TAG.it.has(v) || !roomIds().includes(v)) return;
   TAG.it.add(v);
@@ -1618,12 +1654,16 @@ function applyTagState(m) {
     TAG.graceUntil = now + (+m.grace || 0); TAG.endUntil = now + (+m.end || 0);
     TAG.last = m.last && typeof m.last.v === 'string' ? m.last : null;
     TAG.roundEndAt = now + (+m.left || 0);
-    TAG.win = m.win === 'it' || m.win === 'surv' ? m.win : null;
+    TAG.win = ['it', 'surv', 'monster'].includes(m.win) ? m.win : null;
+    TAG.dead = new Set(Array.isArray(m.dead) ? m.dead.filter(x => typeof x === 'string') : []);
   }
   TAG.scores = Array.isArray(m.sc) ? m.sc.filter(r => Array.isArray(r) && r.length === 5).slice(0, 10) : [];
+  const newRound = TAG.phase === 'play' && tagSeen.round !== TAG.round;
+  if (newRound && TAG.mode === 'monster') startMonsterRound();     // forme imposée + le monstre part à un endroit au hasard
   applyModeUI();
   // annonces : nouvelle manche, quelqu'un touché, fin de manche
-  if (TAG.phase === 'play' && tagSeen.round !== TAG.round) {
+  if (TAG.mode === 'monster') monsterAnnounce();
+  else if (newRound) {
     const first = [...TAG.it][0];
     tagSound('start');
     toast(first === net.myId ? 'TU ES LE CHAT !' : 'MANCHE ' + TAG.round + ' : ' + nameOf(first) + ' EST LE CHAT', IT_COLOR, 3000);
@@ -1639,7 +1679,7 @@ function applyTagState(m) {
       if (p) tagBurst(p);
     }
   }
-  if (TAG.phase === 'end' && tagSeen.phase !== 'end') {
+  if (TAG.mode === 'infection' && TAG.phase === 'end' && tagSeen.phase !== 'end') {
     tagSound('end');
     if (TAG.win === 'surv') toast(iAmIt() ? 'TEMPS FINI : LES SURVIVANTS GAGNENT' : 'TU AS SURVECU ! TU GAGNES', iAmIt() ? '#ffd43b' : '#69db7c', 3500);
     else toast('MANCHE FINIE ! LES CHATS GAGNENT', '#ffd43b', 3500);
@@ -1650,6 +1690,60 @@ function applyTagState(m) {
   drawScreen();
   drawBoard();
 }
+// ---------- BE THE MONSTER en manches (comme Infection) ----------
+// Tout seul dans la salle : on passe de monstre à normal avec le bouton A (ou OPTION 1 / 2).
+// À 2 joueurs ou plus : l'hôte choisit un monstre au hasard, qui part à un endroit au hasard de la map.
+// Les autres sont des gorilles normaux. Quand tous les gorilles sont morts (décapités), on refait une manche.
+// Si le temps (3 min) finit avant, les gorilles encore en vie ont gagné.
+function startMonsterRound() {
+  if (iAmMonster()) {
+    applyMyLook('big');
+    teleportTo(randomSpot(zoneOf(myHead())));
+  } else if (ME.look !== 'base') applyMyLook('base');
+}
+// un endroit libre au hasard dans la map où je suis (on vérifie que la tête et le corps n'y touchent rien)
+function randomSpot(zone) {
+  const area = zone === 'terrier' ? { x: MAP2.x, z: MAP2.z, r: 10.5 } : zone === 'foret' ? { x: MAP3.x, z: MAP3.z, r: 17 } : { x: 0, z: 0, r: 22 };
+  const p = new THREE.Vector3();
+  for (let k = 0; k < 60; k++) {
+    p.set(area.x + (Math.random() * 2 - 1) * area.r, 0, area.z + (Math.random() * 2 - 1) * area.r);
+    // (des boules de 0,45 m de 0,6 à 2,6 m de haut : la place du grand monstre, sans compter le sol)
+    const ok = [0.6, 1.2, 1.9, 2.6].every(y => !phys.deepest(new THREE.Vector3(p.x, y, p.z), 0.45));
+    if (ok) return [p.x, 0, p.z];                    // teleportTo : y = le sol
+  }
+  return [area.x, 0, area.z];
+}
+function monsterAnnounce() {
+  const monster = [...TAG.it][0];
+  if (TAG.phase === 'play' && tagSeen.round !== TAG.round) {
+    tagSound('start');
+    if (monster === net.myId) { toast('TU ES LE MONSTRE ! ATTRAPE-LES TOUS', '#ff6b6b', 3000); buzz(1, 300); }
+    else toast('MANCHE ' + TAG.round + ' : ' + nameOf(monster) + ' EST LE MONSTRE, CACHE-TOI !', '#ff6b6b', 3000);
+  } else if (TAG.phase === 'play' && TAG.last && TAG.last.round === TAG.round) {
+    const key = TAG.round + ':' + TAG.last.v;
+    if (key !== tagSeen.lastKey) {
+      tagSeen.lastKey = key;
+      const left = roomIds().filter(id => !TAG.it.has(id) && !TAG.dead.has(id)).length;
+      if (TAG.last.v === net.myId) toast('TU ES MORT ! RESTE A L\'ABRI POUR LA SUITE', '#ff6b6b', 3000);
+      else if (TAG.last.by === net.myId) { toast('TU AS EU ' + nameOf(TAG.last.v) + ' ! ENCORE ' + left, '#69db7c', 2000); buzz(0.6, 120); }
+      else toast(nameOf(TAG.last.v) + ' EST MORT, ENCORE ' + left + ' EN VIE', '#ffd43b', 2000);
+    }
+  }
+  if (TAG.phase === 'end' && tagSeen.phase !== 'end') {
+    tagSound('end');
+    if (TAG.win === 'monster') toast(iAmMonster() ? 'TU AS GAGNE ! TOUT LE MONDE EST MORT' : 'LE MONSTRE A GAGNE ! ON REFAIT', '#ffd43b', 3500);
+    else toast(iAmMonster() || TAG.dead.has(net.myId) ? 'TEMPS FINI : LES GORILLES ONT SURVECU' : 'TU AS SURVECU ! TU GAGNES', '#69db7c', 3500);
+  }
+}
+// le bouton A de la manette droite : tout seul en Be the monster, on change de forme
+let aWasDown = false;
+function checkAButton() {
+  let down = false;
+  [0, 1].forEach(i => { const gp = inputSources[i]?.gamepad; if (handedness[i] === 'right' && gp?.buttons?.[4]?.pressed) down = true; });
+  if (down && !aWasDown && canPickLook()) { applyMyLook(ME.look === 'big' ? 'base' : 'big'); toast(ME.look === 'big' ? 'MONSTRE !' : 'GORILLE NORMAL', '#ff6b6b', 1200); drawScreen(); }
+  aWasDown = down;
+}
+const canPickLook = () => TAG.mode === 'monster' && TAG.phase === 'wait';
 function refreshTagColors() {
   if (avatar) setIt(avatar, iAmIt());
   remotes.forEach((r, id) => setIt(r.av, isIt(id)));
@@ -1790,7 +1884,7 @@ function applyItBoost() {
 // le temps qui reste : une annonce à 1 min, 30 s et 10 s ; le tableau et l'écran se remettent à jour chaque seconde
 let boardAt = 0;
 function updateTimer(now) {
-  if (TAG.phase === 'play' && TAG.mode === 'infection') {
+  if (TAG.phase === 'play') {
     const left = (TAG.roundEndAt - now) / 1000;
     for (const s of [60, 30, 10]) if (left <= s && left > s - 3 && !TAG.warned.has(s)) {
       TAG.warned.add(s);
@@ -1819,14 +1913,13 @@ function drawBoard() {
   g.fillStyle = '#ffd43b'; g.font = `28px ${PX}`;
   g.fillText('SCORES', 24, 20);
   g.font = `14px ${PX}`; g.fillStyle = '#8fd3ff';
-  g.fillText(net.code ? 'SALLE ' + net.code : 'HORS LIGNE', 230, 30);
+  g.fillText(net.code ? 'SALLE ' + net.code + (TAG.mode === 'monster' ? ' - MONSTRE' : ' - INFECTION') : 'HORS LIGNE', 200, 30);
   // le temps de la manche
   g.textAlign = 'right'; g.font = `22px ${PX}`;
   let st = '', sc = '#888';
-  if (TAG.mode !== 'infection') st = 'BE THE MONSTER';
-  else if (!net.online() || TAG.phase === 'wait') st = 'EN ATTENTE';
+  if (!net.online() || TAG.phase === 'wait') st = 'EN ATTENTE';
   else if (TAG.phase === 'play') { st = clock2(TAG.roundEndAt - performance.now()); sc = '#fff'; }
-  else { st = TAG.win === 'surv' ? 'SURVIVANTS GAGNENT' : 'CHATS GAGNENT'; sc = '#69db7c'; }
+  else { st = TAG.win === 'surv' ? 'SURVIVANTS GAGNENT' : TAG.win === 'monster' ? 'LE MONSTRE GAGNE' : 'CHATS GAGNENT'; sc = '#69db7c'; }
   g.fillStyle = sc; g.fillText(st, 744, 22);
   // le tableau
   g.font = `14px ${PX}`; g.fillStyle = '#aaa';
@@ -1937,6 +2030,7 @@ function updateVoice() {
 }
 
 function updateTag(now, dt) {
+  checkAButton();
   updateTimer(now);
   updateVoice();
   updateAmbience(now);
@@ -2118,7 +2212,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 27;
+const GAME_VERSION = 28;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -2149,7 +2243,13 @@ function drawScreen() {
   g.fillStyle = color; g.fillText(line, 20, 132);
   // le mode chat
   let tl = null, tc = IT_COLOR;
-  if (TAG.mode === 'monster') { tl = 'MODE : BE THE MONSTER (OPTION 2 = monstre)'; tc = '#ff6b6b'; }
+  if (TAG.mode === 'monster') {
+    tc = '#ff6b6b';
+    if (!net.online() || TAG.phase === 'wait') tl = 'BE THE MONSTER : tout seul, A = monstre / normal';
+    else if (TAG.phase === 'play') tl = `MONSTRE : manche ${TAG.round}, ${clock2(TAG.roundEndAt - performance.now())}, `
+      + (iAmMonster() ? 'TU ES LE MONSTRE' : nameOf([...TAG.it][0]) + ' est le monstre') + ` (${TAG.dead.size} mort${TAG.dead.size > 1 ? 's' : ''})`;
+    else { tl = 'MONSTRE : manche finie, la suivante arrive…'; tc = '#ffd43b'; }
+  }
   else if (!net.online()) { tl = 'MODE : INFECTION (rejoins une salle)'; tc = '#888'; }
   else if (TAG.phase === 'wait') { tl = 'INFECTION : il faut 2 joueurs'; tc = '#888'; }
   else if (net.online() && TAG.phase === 'play') tl = `INFECTION : manche ${TAG.round}, ${clock2(TAG.roundEndAt - performance.now())}, ${TAG.it.size}/${roomIds().length} chats` + (iAmIt() ? ' (TOI !)' : '');
@@ -2180,10 +2280,11 @@ function keyFeedback(i) {
 // key = la vraie salle (pour PUBLIC : public-1, public-2… ; sinon le code tapé)
 function joinRoom(code, key = code) {
   typed = String(code);
+  codeFresh = true;                    // la prochaine touche commence un nouveau code (sinon « PUBLIC » bloquait le clavier)
   if (!/^public-/.test(key)) publicN = 0;
   TAG.mode = pickedMode;                                          // le mode choisi s'applique maintenant
   TAG.phase = 'wait'; TAG.it.clear(); TAG.round = 0; tagSeen.round = 0; tagSeen.phase = 'wait';
-  TAG.stats.clear(); TAG.scores = []; TAG.win = null;
+  TAG.stats.clear(); TAG.scores = []; TAG.win = null; TAG.dead.clear(); TAG.lastMonster = null;
   refreshTagColors();
   net.join(typed, (pickedMode === 'monster' ? 'monstre-' : '') + key);   // une salle par mode
   applyModeUI();
@@ -2214,16 +2315,16 @@ function pressKey(label) {
     else if (label === 'OK' && nameEdit) setMyName(nameEdit);
     if (label === 'OK' || label === 'NOM') nameEdit = null;
   }
-  else if (ch) { if (typed.length < CODE_MAX) typed += label; }   // chiffres et lettres
+  else if (ch) { if (codeFresh) { typed = ''; codeFresh = false; } if (typed.length < CODE_MAX) typed += label; }   // chiffres et lettres
   else if (label === 'NOM') nameEdit = '';
   else if (label === 'COULEUR') nextColor();
   else if (label === 'PUBLIC') joinPublic(1);
   else if (label === 'MICRO') toggleMic();
-  else if (label === 'DEL') typed = typed.slice(0, -1);
-  else if (label === 'OK') { if (typed && typed !== 'PUBLIC') joinRoom(typed); }
+  else if (label === 'DEL') { typed = codeFresh ? '' : typed.slice(0, -1); codeFresh = false; }
+  else if (label === 'OK') { if (typed && !codeFresh) joinRoom(typed); }
   else if (label === 'QUIT') net.leave();
-  else if (label === 'OPTION 1') { if (TAG.mode === 'monster') applyMyLook('base'); }
-  else if (label === 'OPTION 2') { if (TAG.mode === 'monster') applyMyLook('big'); }
+  else if (label === 'OPTION 1') { if (canPickLook()) applyMyLook('base'); }   // seulement tout seul en Be the monster
+  else if (label === 'OPTION 2') { if (canPickLook()) applyMyLook('big'); }
   else if (label === 'MODE MONSTER') { pickedMode = 'monster'; applyModeUI(); }
   else if (label === 'MODE INFECTION') { pickedMode = 'infection'; applyModeUI(); }
   drawScreen();
@@ -2234,11 +2335,13 @@ function pressKey(label) {
 function applyModeUI() {
   const monster = TAG.mode === 'monster';           // le mode de la salle où je suis
   keys.forEach(k => {
-    if (k.label === 'OPTION 1' || k.label === 'OPTION 2') k.mesh.visible = monster;
+    if (k.label === 'OPTION 1' || k.label === 'OPTION 2') k.mesh.visible = canPickLook();   // tout seul en Be the monster
     if (k.label === 'MODE MONSTER') k.mesh.material.color.set(pickedMode === 'monster' ? 0xffffff : 0x666666);   // le bouton choisi est éclairé
     if (k.label === 'MODE INFECTION') k.mesh.material.color.set(pickedMode === 'infection' ? 0xffffff : 0x666666);
   });
   if (!monster && ME.look === 'big') applyMyLook('base');
+  // en manche de Be the monster, c'est l'arbitre qui décide qui est le monstre
+  if (monster && TAG.phase !== 'wait') { const want = iAmMonster() ? 'big' : 'base'; if (ME.look !== want) applyMyLook(want); }
   drawScreen();
 }
 applyModeUI();                        // au départ : mode Infection (OPTION 1 et 2 cachées)
@@ -2384,7 +2487,7 @@ let ripPlan = null, ripState = 0;
 const SPAWN = DEMO && new URLSearchParams(location.search).get('spawn');
 if (SPAWN) { const [sx, sz] = SPAWN.split(',').map(Number); phys.S.rig.set(sx, 0, sz); }
 if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyLook, PCFG, keys, remoteHolder, TAG, iAmIt, isIt, toast, sky, sun,
-  ME, VOICE, joinPublic, teleportTo, zoneOf, drawBoard, boardMesh, ROUND_TIME });
+  ME, VOICE, joinPublic, teleportTo, zoneOf, drawBoard, boardMesh, ROUND_TIME, iAmMonster, randomSpot, loseMyHead, canPickLook });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
 if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance });
