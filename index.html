@@ -31,7 +31,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=22';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, MAP2, MAP3, MAP4, CAMP, solidOf } from './level.js?v=28'; // la carte, le mannequin, l'ordinateur, les portails
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, solidOf } from './level.js?v=29'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
@@ -925,10 +925,11 @@ function grabThing(i, e) {
 function tryGrab(i) {
   if (held[i]) releaseGrab(i);
   if (deadUntil || myArmGone(i)) return false;   // mort ou bras arraché : on ne peut rien attraper
-  if (ME.look === 'big' && tryGrabHead(i)) return true;   // le grand gorille rouge attrape les têtes
+  if (ME.look === 'big' && !monsterAsleep() && tryGrabHead(i)) return true;   // le grand gorille rouge attrape les têtes (pas pendant son réveil)
   const hp = handMeshes[i].position;
   if (ME.look === 'big') {             // il peut aussi tenir un autre joueur par le corps (pour lui arracher la tête)
     for (const [id, r] of remotes) {
+      if (isMonster(id)) continue;     // pas un autre monstre
       const c = r.av.bones.Torse.getWorldPosition(new THREE.Vector3());
       if (c.distanceTo(hp) - 0.25 * r.av.size <= HAND_RADIUS * playerSize + GRAB_REACH) { held[i] = bodyHold(i, id); return true; }
     }
@@ -1040,7 +1041,7 @@ function tryGrabHead(i) {
   const hp = handMeshes[i].position;
   const cands = [];
   if (dummyRoot && dummyTete) cands.push('dummy');
-  remotes.forEach((r, id) => cands.push(id));
+  remotes.forEach((r, id) => { if (!isMonster(id)) cands.push(id); });   // les monstres ne se tuent pas entre eux
   // la tête OU le corps (pour un autre joueur), selon ce qui est le plus près de la main ;
   // si l'autre main tient déjà sa tête, celle-ci prend forcément le corps (et inversement)
   const reach = HAND_RADIUS * playerSize + GRAB_REACH;
@@ -1270,7 +1271,11 @@ function updateDeath() {
     else {
       if (!blackout.userData.respawned) {
         phys.respawn(); blackout.userData.respawned = true;
-        if (TAG.mode === 'monster' && net.online()) teleportTo(antreSpot());   // Be the monster : les morts attendent dans l'Antre
+        // Be the monster : les morts attendent au Camp… sauf dans LA HORDE, où ils reviennent dans la map en monstre
+        if (TAG.mode === 'monster' && net.online()) {
+          if (TAG.phase === 'play' && iAmMonster() && inRound()) { applyMyLook('big'); teleportTo(randomSpot(TAG.map)); }
+          else teleportTo(antreSpot());
+        }
       }
       blackout.material.opacity = Math.max(0, 1 + left / 400);                         // puis s'en va doucement
       if (left <= -400) { deadUntil = 0; blackout.visible = false; blackout.userData.respawned = false; }
@@ -1555,7 +1560,13 @@ let pickedMode = /^(monster|infection)$/.test(new URLSearchParams(location.searc
 const TAG = { mode: 'infection', round: 0, phase: 'wait', it: new Set(), graceUntil: 0, endUntil: 0, last: null, sentAt: 0,
   roundStart: 0, roundEndAt: 0, win: null, stats: new Map(), scores: [], warned: new Set(),
   dead: new Set(), lastMonster: null,     // Be the monster : les gorilles morts pendant la manche
-  variant: 'one', map: 'foret', votes: new Map(), vc: [0, 0, 0, 0], players: new Set(), step: 'map' };   // 1 monstre / shapeshifter, la map, les votes, ceux de la manche
+  variant: 'one', map: 'foret', votes: new Map(), vc: Array(8).fill(0), players: new Set(), step: 'map' };
+// Be the monster : les 4 maps et les 4 modes (on vote au Camp)
+const MAPS = ['foret', 'terrier', 'ruines', 'chantier'];
+const MODES = ['one', 'shape', 'duo', 'horde'];
+const MAP_NAME = { foret: 'LA JUNGLE', terrier: "L'ARENE", ruines: 'LES RUINES', chantier: 'LE CHANTIER' };
+const MODE_NAME = { one: '1 MONSTRE', shape: 'SHAPESHIFTER', duo: '2 MONSTRES', horde: 'LA HORDE' };
+const MONSTER_WAKE = 10000;            // le monstre se réveille 10 s après le début : les gorilles ont le temps de se cacher   // 1 monstre / shapeshifter, la map, les votes, ceux de la manche
 const ROUND_TIME = 180000;             // une manche dure 3 minutes au plus : après, les survivants gagnent
 // Be the monster, au Camp entre deux manches : d'abord 20 s pour voter la map, puis 10 s pour le mode
 // (si tout le monde a voté avant, on passe à la suite au bout de 2 s)
@@ -1627,11 +1638,13 @@ function monsterTick(now, ids) {
   if (TAG.phase === 'lobby' && now > TAG.endUntil) {
     TAG.round++; TAG.phase = 'play'; TAG.last = null; TAG.win = null; TAG.dead = new Set();
     TAG.players = new Set(ids);                        // ceux qui arrivent pendant la manche attendent dans l'Antre
-    const pool = ids.filter(id => id !== TAG.lastMonster);   // si possible pas le même monstre que la dernière fois
-    const pick = pool[Math.floor(Math.random() * pool.length)];
-    TAG.it = new Set([pick]); TAG.lastMonster = pick;
-    TAG.graceUntil = now + TAG_GRACE;
-    TAG.roundStart = now; TAG.roundEndAt = now + TAG_GRACE + ROUND_TIME;
+    // le(s) monstre(s) au hasard, si possible pas le même que la dernière fois ; 2 MONSTRES : à partir de 3 joueurs
+    const pool = ids.filter(id => id !== TAG.lastMonster).sort(() => Math.random() - 0.5);
+    const n = TAG.variant === 'duo' && ids.length >= 3 ? 2 : 1;
+    if (n === 2 && pool.length < 2) pool.push(TAG.lastMonster);
+    TAG.it = new Set(pool.slice(0, n)); TAG.lastMonster = pool[0];
+    TAG.graceUntil = now + MONSTER_WAKE;               // le monstre ne peut tuer personne avant de se réveiller
+    TAG.roundStart = now; TAG.roundEndAt = now + MONSTER_WAKE + ROUND_TIME;
     return true;
   }
   if (TAG.phase === 'play') {
@@ -1647,16 +1660,24 @@ function monsterTick(now, ids) {
 }
 // (hôte) les votes de l'Antre : la majorité gagne (en cas d'égalité, on garde le choix d'avant)
 function tallyVotes() {
-  const c = { one: 0, shape: 0, foret: 0, terrier: 0 };
+  const c = {};
+  [...MAPS, ...MODES].forEach(k => { c[k] = 0; });
   TAG.votes.forEach(x => { if (x.v) c[x.v]++; if (x.m) c[x.m]++; });
-  if (c.one !== c.shape) TAG.variant = c.one > c.shape ? 'one' : 'shape';
-  if (c.foret !== c.terrier) TAG.map = c.foret > c.terrier ? 'foret' : 'terrier';
-  TAG.vc = [c.one, c.shape, c.foret, c.terrier];
+  // le plus de votes gagne ; égalité : on garde le choix d'avant s'il en fait partie, sinon au hasard parmi les premiers
+  const best = (list, cur) => {
+    const top = Math.max(...list.map(k => c[k]));
+    if (!top) return cur;
+    const tied = list.filter(k => c[k] === top);
+    return tied.includes(cur) ? cur : tied[Math.floor(Math.random() * tied.length)];
+  };
+  TAG.map = best(MAPS, TAG.map);
+  TAG.variant = best(MODES, TAG.variant);
+  TAG.vc = [...MAPS, ...MODES].map(k => c[k]);       // 4 maps puis 4 modes
 }
 function hostVote(id, kind, val) {
   if (TAG.mode !== 'monster' || TAG.phase !== 'lobby' || !roomIds().includes(id)) return;
   if (kind !== (TAG.step === 'map' ? 'm' : 'v')) return;   // on vote seulement pour ce qui est demandé maintenant
-  const ok = kind === 'v' ? ['one', 'shape'].includes(val) : kind === 'm' && ['foret', 'terrier'].includes(val);
+  const ok = kind === 'v' ? MODES.includes(val) : kind === 'm' && MAPS.includes(val);
   if (!ok) return;
   const x = TAG.votes.get(id) || {};
   x[kind] = val; TAG.votes.set(id, x);
@@ -1689,8 +1710,13 @@ function sendTagState(now) {
 // (hôte) Be the monster : un gorille est mort (décapité par le monstre)
 function hostDead(v, now = performance.now()) {
   if (TAG.mode !== 'monster' || TAG.phase !== 'play' || TAG.it.has(v) || TAG.dead.has(v) || !roomIds().includes(v)) return;
-  TAG.dead.add(v);
-  TAG.last = { by: [...TAG.it][0], v, round: TAG.round };
+  // le tueur : le monstre dont la tête est la plus près de la victime
+  const headOf = id => id === net.myId ? myHead() : remotes.get(id)?.head;
+  const vh = headOf(v);
+  const by = [...TAG.it].sort((a, b) => (headOf(a) && vh ? headOf(a).distanceTo(vh) : 99) - (headOf(b) && vh ? headOf(b).distanceTo(vh) : 99))[0];
+  if (TAG.variant === 'horde') TAG.it.add(v);          // LA HORDE : il revient… en monstre
+  else TAG.dead.add(v);
+  TAG.last = { by, v, round: TAG.round };
   statOf(TAG.last.by).tags++;                                    // le monstre compte ses victimes
   const sv = statOf(v); sv.best = Math.max(sv.best, now - TAG.roundStart);
   sendTagState(now);
@@ -1714,10 +1740,10 @@ function applyTagState(m) {
   const now = performance.now();
   if (!net.isHost) {               // l'hôte a déjà son état ; les autres le recopient
     TAG.round = m.round; TAG.phase = ['wait', 'lobby', 'play', 'end'].includes(m.phase) ? m.phase : 'wait';
-    TAG.variant = m.vr === 'shape' ? 'shape' : 'one';
+    TAG.variant = MODES.includes(m.vr) ? m.vr : 'one';
     TAG.step = m.st === 'mode' ? 'mode' : 'map';
-    TAG.map = m.mp === 'terrier' ? 'terrier' : 'foret';
-    TAG.vc = Array.isArray(m.vc) && m.vc.length === 4 ? m.vc.map(n => +n || 0) : [0, 0, 0, 0];
+    TAG.map = MAPS.includes(m.mp) ? m.mp : 'foret';
+    TAG.vc = Array.isArray(m.vc) && m.vc.length === 8 ? m.vc.map(n => +n || 0) : Array(8).fill(0);
     TAG.players = new Set(Array.isArray(m.pl) ? m.pl.filter(x => typeof x === 'string') : []);
     TAG.it = new Set(m.it.filter(x => typeof x === 'string'));
     TAG.graceUntil = now + (+m.grace || 0); TAG.endUntil = now + (+m.end || 0);
@@ -1768,7 +1794,8 @@ function applyTagState(m) {
 // Les autres sont des gorilles normaux. Quand tous les gorilles sont morts (décapités), on refait une manche.
 // Si le temps (3 min) finit avant, les gorilles encore en vie ont gagné.
 // l'arrivée dans chaque map (là où arrivent les portails du lobby)
-const MAP_ARRIVAL = { foret: [MAP3.x, 0, MAP3.z + 14.5], terrier: [MAP2.x, 0, MAP2.z + 8.5] };
+const MAP_ARRIVAL = { foret: [MAP3.x, 0, MAP3.z + 14.5], terrier: [MAP2.x, 0, MAP2.z + 8.5],
+  ruines: [MAP5.x, 0, MAP5.z + 14.5], chantier: [MAP6.x, 0, MAP6.z + 14.5] };
 const inRound = (id = net.myId) => TAG.players.has(id);
 function startMonsterRound() {
   if (!inRound()) return;                              // arrivé pendant la manche : on attend dans l'Antre
@@ -1792,7 +1819,8 @@ function goAntre() { if (ME.look !== 'base' && TAG.phase !== 'wait') applyMyLook
 // un endroit libre au hasard dans une map (on vérifie que la tête et le corps n'y touchent rien),
 // si on veut : à au moins minD mètres du point (fx, fz)
 function randomSpot(zone, fx = 0, fz = 0, minD = 0) {
-  const area = zone === 'terrier' ? { x: MAP2.x, z: MAP2.z, r: 10.5 } : zone === 'foret' ? { x: MAP3.x, z: MAP3.z, r: 17 } : { x: 0, z: 0, r: 22 };
+  const area = { terrier: { x: MAP2.x, z: MAP2.z, r: 10.5 }, foret: { x: MAP3.x, z: MAP3.z, r: 17 },
+    ruines: { x: MAP5.x, z: MAP5.z, r: 15.5 }, chantier: { x: MAP6.x, z: MAP6.z, r: 15.5 } }[zone] || { x: 0, z: 0, r: 22 };
   const p = new THREE.Vector3();
   for (let k = 0; k < 80; k++) {
     p.set(area.x + (Math.random() * 2 - 1) * area.r, 0, area.z + (Math.random() * 2 - 1) * area.r);
@@ -1803,28 +1831,33 @@ function randomSpot(zone, fx = 0, fz = 0, minD = 0) {
   }
   return [area.x, 0, area.z];
 }
-const MAP_NAME = { foret: 'LA JUNGLE', terrier: "L'ARENE" };
 function monsterAnnounce() {
   const monster = [...TAG.it][0], shape = TAG.variant === 'shape';
   // le vote en 2 temps : la map, puis le mode (on recommence à voter : les dalles comptent de nouveau)
   if (TAG.phase === 'lobby' && (tagSeen.phase !== 'lobby' || tagSeen.step !== TAG.step)) {
     padVote = { v: null, m: null };
-    if (TAG.step === 'map') toast('VOTE DE LA MAP : MARCHE SUR LA JUNGLE OU L\'ARENE', '#8ce99a', 3500);
-    else toast(MAP_NAME[TAG.map] + ' ! MAINTENANT LE MODE : 1 MONSTRE OU SHAPESHIFTER', '#ff8787', 3500);
+    if (TAG.step === 'map') toast('1. VOTE LA MAP : MARCHE SUR UNE DALLE', '#8ce99a', 3500);
+    else toast(MAP_NAME[TAG.map] + ' ! 2. MAINTENANT VOTE LE MODE', '#ff8787', 3500);
   }
   if (TAG.phase === 'play' && tagSeen.round !== TAG.round) {
     tagSound('start');
+    const names = [...TAG.it].map(nameOf).join(' ET '), wake = Math.round(MONSTER_WAKE / 1000);
     if (!inRound()) toast('MANCHE EN COURS : ATTENDS LA PROCHAINE AU CAMP', '#ffd43b', 3500);
-    else if (monster === net.myId) {
-      toast(shape ? 'TU ES LE SHAPESHIFTER ! A = TE TRANSFORMER' : 'TU ES LE MONSTRE ! ATTRAPE-LES TOUS', '#ff6b6b', 3500); buzz(1, 300);
+    else if (iAmMonster()) {
+      toast((shape ? 'TU ES LE SHAPESHIFTER ! A = TE TRANSFORMER' : TAG.it.size > 1 ? 'TU ES UN DES 2 MONSTRES !' : 'TU ES LE MONSTRE !')
+        + ' TU TE REVEILLES DANS ' + wake + ' S', '#ff6b6b', 4000);
+      buzz(1, 300);
     }
-    else toast(shape ? MAP_NAME[TAG.map] + ' : UN SHAPESHIFTER SE CACHE PARMI VOUS !' : MAP_NAME[TAG.map] + ' : ' + nameOf(monster) + ' EST LE MONSTRE, CACHE-TOI !', '#ff6b6b', 3500);
+    else toast(MAP_NAME[TAG.map] + ' - ' + MODE_NAME[TAG.variant] + ' : ' + (shape ? 'UN SHAPESHIFTER SE CACHE PARMI VOUS !'
+      : names + (TAG.it.size > 1 ? ' SONT LES MONSTRES' : ' EST LE MONSTRE') + ', CACHE-TOI ! (' + wake + ' S)'), '#ff6b6b', 4000);
   } else if (TAG.phase === 'play' && TAG.last && TAG.last.round === TAG.round) {
     const key = TAG.round + ':' + TAG.last.v;
     if (key !== tagSeen.lastKey) {
       tagSeen.lastKey = key;
       const left = roomIds().filter(id => inRound(id) && !TAG.it.has(id) && !TAG.dead.has(id)).length;
-      if (TAG.last.v === net.myId) toast('TU ES MORT ! RESTE A L\'ABRI POUR LA SUITE', '#ff6b6b', 3000);
+      const horde = TAG.variant === 'horde';
+      if (TAG.last.v === net.myId) toast(horde ? 'TU ES MORT... TU REVIENS EN MONSTRE !' : 'TU ES MORT ! RESTE A L\'ABRI POUR LA SUITE', '#ff6b6b', 3000);
+      else if (horde && TAG.last.by !== net.myId) toast(nameOf(TAG.last.v) + ' A REJOINT LA HORDE ! ENCORE ' + left + ' EN VIE', '#ffd43b', 2000);
       else if (TAG.last.by === net.myId) { toast('TU AS EU ' + nameOf(TAG.last.v) + ' ! ENCORE ' + left, '#69db7c', 2000); buzz(0.6, 120); }
       else toast(nameOf(TAG.last.v) + ' EST MORT, ENCORE ' + left + ' EN VIE', '#ffd43b', 2000);
     }
@@ -1835,6 +1868,53 @@ function monsterAnnounce() {
     if (TAG.win === 'monster') toast((iAmMonster() ? 'TU AS GAGNE ! TOUT LE MONDE EST MORT' : 'LE MONSTRE A GAGNE ! ON REFAIT') + who, '#ffd43b', 4000);
     else toast((iAmMonster() || TAG.dead.has(net.myId) || !inRound() ? 'TEMPS FINI : LES GORILLES ONT SURVECU' : 'TU AS SURVECU ! TU GAGNES') + who, '#69db7c', 4000);
   }
+}
+// ---------- Pour rendre BE THE MONSTER plus fun ----------
+// le réveil : pendant les 10 premières secondes, le monstre ne peut tuer personne (les gorilles se cachent)
+const monsterAsleep = () => TAG.mode === 'monster' && TAG.phase === 'play' && performance.now() < TAG.graceUntil;
+// le dernier survivant (dans une manche d'au moins 3 joueurs) court plus vite et grimpe mieux
+function lastSurvivorId() {
+  if (TAG.mode !== 'monster' || TAG.phase !== 'play' || TAG.players.size < 3) return null;
+  const alive = [...TAG.players].filter(id => roomIds().includes(id) && !TAG.it.has(id) && !TAG.dead.has(id));
+  return alive.length === 1 ? alive[0] : null;
+}
+function monsterEvents(now) {
+  if (TAG.mode !== 'monster' || TAG.phase !== 'play' || !inRound()) return;
+  if (now > TAG.graceUntil && !TAG.warned.has('wake')) {
+    TAG.warned.add('wake');
+    if (iAmMonster()) { toast('REVEILLE ! A LA CHASSE !', '#ff6b6b', 2500); buzz(1, 400); }
+    else toast('LE MONSTRE EST REVEILLE !', '#ff6b6b', 2500);
+    tagSound('start');
+  }
+  const last = lastSurvivorId();
+  if (last && !TAG.warned.has('last')) {
+    TAG.warned.add('last');
+    toast(last === net.myId ? 'TU ES LE DERNIER SURVIVANT ! TU VAS PLUS VITE' : 'PLUS QU\'UN SURVIVANT : ' + nameOf(last) + ' !', '#ffd43b', 3000);
+  }
+  heartbeat(now);
+}
+// le coeur qui bat : un gorille entend (et sent dans les manettes) son coeur quand un monstre approche ;
+// plus le monstre est près, plus ça bat vite. (Un shapeshifter déguisé ne fait rien battre.)
+let beatAt = 0;
+function heartbeat(now) {
+  if (iAmMonster() || TAG.dead.has(net.myId) || deadUntil) return;
+  const me = myHead();
+  let d = Infinity;
+  TAG.it.forEach(id => { const r = remotes.get(id); if (r && r.av.look === 'big') d = Math.min(d, r.head.distanceTo(me)); });
+  if (d > 12 || now < beatAt) return;
+  const k = THREE.MathUtils.clamp((12 - d) / 10, 0, 1);           // 0 = loin, 1 = tout près
+  beatAt = now + THREE.MathUtils.lerp(1100, 330, k);
+  try {
+    const A = ac(), t = A.currentTime;
+    [0, 0.16].forEach((dt, i) => {                                   // « boum-boum »
+      const o = A.createOscillator(), g = A.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(i ? 48 : 60, t + dt); o.frequency.exponentialRampToValueAtTime(30, t + dt + 0.12);
+      g.gain.setValueAtTime(0.0001, t + dt); g.gain.exponentialRampToValueAtTime(0.25 + 0.45 * k, t + dt + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.15);
+      o.connect(g).connect(A.destination); o.start(t + dt); o.stop(t + dt + 0.17);
+    });
+  } catch (e) { /* pas de son */ }
+  buzz(0.15 + 0.5 * k, 60);
 }
 // le bouton A de la manette droite : tout seul en Be the monster, on change de forme
 let aWasDown = false;
@@ -1993,7 +2073,7 @@ function updateAmbience(now) {
 // (le compteur de mur ne se recharge toujours qu'en retouchant le sol, pas en sautant du mur)
 const IT_SPEED = 1.12, IT_WALL_GRIP = 1.5;
 function applyItBoost() {
-  const boost = iAmIt();
+  const boost = iAmIt() || (!!net.myId && lastSurvivorId() === net.myId);   // le chat (Infection) ou le dernier survivant (Monster)
   PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1);
   PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1);
   PCFG.WALL_GRIP_TIME = boost ? IT_WALL_GRIP : CFG.WALL_GRIP_TIME;
@@ -2151,6 +2231,7 @@ function updateTag(now, dt) {
   checkAButton();
   watchShapeshifter();
   checkPads(now);
+  monsterEvents(now);
   updateTimer(now);
   updateVoice();
   updateAmbience(now);
@@ -2351,6 +2432,18 @@ const ART = {
     g.fillStyle = '#7a1010'; g.beginPath(); g.arc(128, 95, 38, -Math.PI / 2, Math.PI / 2); g.fill(); g.fillRect(128, 120, 50, 90);
     g.fillStyle = '#fff'; g.fillRect(104, 85, 10, 8); g.fillStyle = '#ffd43b'; g.fillRect(142, 85, 10, 8);
   },
+  duo: g => {                                          // deux monstres côte à côte
+    [[92, 0.8], [164, 0.8]].forEach(([x, s]) => {
+      g.fillStyle = '#7a1010'; g.beginPath(); g.arc(x, 100, 30 * s / 0.8, 0, 7); g.fill(); g.fillRect(x - 32, 118, 64, 90);
+      g.fillStyle = '#ffd43b'; g.fillRect(x - 14, 92, 9, 7); g.fillRect(x + 5, 92, 9, 7);
+    });
+  },
+  horde: g => {                                        // un monstre et des petits gorilles qui deviennent rouges
+    g.fillStyle = '#7a1010'; g.beginPath(); g.arc(128, 85, 32, 0, 7); g.fill(); g.fillRect(100, 105, 56, 60);
+    [[64, '#b02a2a'], [192, '#b02a2a'], [96, '#6c757d'], [160, '#6c757d']].forEach(([x, c], i) => {
+      g.fillStyle = c; g.beginPath(); g.arc(x, 175 - (i < 2 ? 25 : 0), 15, 0, 7); g.fill(); g.fillRect(x - 13, 187 - (i < 2 ? 25 : 0), 26, 28);
+    });
+  },
   foret: g => {                                        // des arbres
     g.fillStyle = '#1f4d1c'; g.fillRect(0, 160, 256, 60);
     [[78, 0.8], [128, 1.1], [178, 0.8]].forEach(([x, s]) => {
@@ -2364,17 +2457,29 @@ const ART = {
     g.fillStyle = '#5f8fc9'; g.fillRect(70, 60, 9, 100); g.fillRect(177, 60, 9, 100);
     g.fillStyle = '#d46a4a'; g.fillRect(60, 168, 50, 12); g.fillRect(146, 50, 50, 12);
   },
+  ruines: g => {                                       // un temple et des colonnes cassées dans le désert
+    g.fillStyle = '#e9c98a'; g.fillRect(0, 0, 256, 230); g.fillStyle = '#d4b06c'; g.fillRect(0, 165, 256, 60);
+    g.fillStyle = '#a08a64'; g.fillRect(88, 125, 80, 40); g.fillRect(100, 105, 56, 20);
+    g.fillStyle = '#b8a27a'; [104, 120, 136, 152].forEach(x => g.fillRect(x - 3, 60, 6, 45)); g.fillRect(96, 52, 64, 10);
+    g.fillStyle = '#8c7a5a'; g.fillRect(50, 110, 14, 55); g.fillRect(192, 130, 14, 35);
+  },
+  chantier: g => {                                     // des conteneurs et une grue
+    g.fillStyle = '#2a2f45'; g.fillRect(0, 0, 256, 230);
+    g.fillStyle = '#e0a526'; g.fillRect(170, 40, 10, 130); g.fillRect(70, 40, 120, 8); g.fillRect(84, 48, 2, 40);
+    g.fillStyle = '#c92a2a'; g.fillRect(50, 140, 80, 30); g.fillStyle = '#1971c2'; g.fillRect(60, 110, 80, 30);
+    g.fillStyle = '#2b8a3e'; g.fillRect(140, 140, 70, 30);
+  },
 };
-const MONSTER_SUB = { one: ['un grand monstre', 'chasse les gorilles'], shape: ['cache en gorille,', 'A = se transformer'],
-  foret: ['la foret, les arbres', 'et la cabane'], terrier: ['le terrier, les fentes', 'et les tunnels'] };
-const campPads = [
-  ['v', 'one', '1 MONSTRE', '#e03131', -1, -1],
-  ['v', 'shape', 'SHAPESHIFTER', '#ae3ec9', -1, 1],
-  ['m', 'foret', 'LA JUNGLE', '#2f9e44', 1, -1],
-  ['m', 'terrier', "L'ARENE", '#f76707', 1, 1],
-].map(([kind, val, title, color, sx, sz]) => {
+const PAD_SUB = { one: ['un grand monstre', 'chasse les gorilles'], shape: ['cache en gorille,', 'A = se transformer'],
+  duo: ['deux monstres', '(a partir de 3 joueurs)'], horde: ['chaque mort revient', 'en monstre !'],
+  foret: ['la foret, les arbres', 'et la cabane'], terrier: ['le terrier, les fentes', 'et les tunnels'],
+  ruines: ['le temple, les colonnes', 'et les arches'], chantier: ['les conteneurs, la grue', "et l'echafaudage"] };
+const PAD_COLOR = { foret: '#2f9e44', terrier: '#f76707', ruines: '#e0b84a', chantier: '#1c7ed6',
+  one: '#e03131', shape: '#ae3ec9', duo: '#c2255c', horde: '#5c940d' };
+// 4 dalles : pendant le vote de la map, ce sont les 4 maps ; pendant le vote du mode, les 4 modes (le panneau change)
+const campPads = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz], i) => {
   const x = CX + sx * CAMP.PAD_D, z = CZ + sz * CAMP.PAD_D;
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(CAMP.PAD, 0.06, CAMP.PAD), new THREE.MeshBasicMaterial({ color }));
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(CAMP.PAD, 0.06, CAMP.PAD), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   pad.position.set(x, 0.03, z);
   scene.add(pad);
   // le panneau, planté au coin extérieur de la dalle, tourné vers le totem
@@ -2382,12 +2487,16 @@ const campPads = [
   const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.1, 0.12), new THREE.MeshStandardMaterial({ color: 0x5a3720 }));
   post.position.set(px, 0.55, pz);
   scene.add(post);
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.25), new THREE.MeshBasicMaterial({ map: signTexture(title, MONSTER_SUB[val], color, ART[val]) }));
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.25), new THREE.MeshBasicMaterial());
   sign.position.set(px, 1.7, pz);
   sign.lookAt(CX, 1.7, CZ);
   scene.add(sign);
-  return { label: 'VOTE ' + val.toUpperCase(), kind, val, title, x, z, pad, color: new THREE.Color(color) };
+  const opt = (kind, val) => ({ kind, val, title: kind === 'm' ? MAP_NAME[val] : MODE_NAME[val], color: new THREE.Color(PAD_COLOR[val]),
+    tex: signTexture(kind === 'm' ? MAP_NAME[val] : MODE_NAME[val], PAD_SUB[val], PAD_COLOR[val], ART[val]) });
+  return { x, z, pad, sign, m: opt('m', MAPS[i]), v: opt('v', MODES[i]) };
 });
+const votingKind = () => TAG.mode === 'monster' && TAG.phase === 'lobby' ? (TAG.step === 'map' ? 'm' : 'v') : null;
+const padOpt = p => p[votingKind() || 'm'];            // hors vote : les panneaux montrent les maps
 // les flammes des torches (elles brillent toutes seules : pas de vraie lumière, c'est plus léger pour le casque)
 const torchFlames = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([sx, sz]) => {
   const f = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.4, 0.28), new THREE.MeshBasicMaterial({ color: 0xffa94d }));
@@ -2414,40 +2523,43 @@ function drawAntreBoard() {
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillStyle = '#ff6b6b'; g.font = `30px ${PX}`; g.fillText('BE THE MONSTER', W / 2, 50);
   g.fillStyle = '#fff'; g.font = `16px ${PX}`;
-  g.fillText((TAG.variant === 'shape' ? 'SHAPESHIFTER' : '1 MONSTRE') + ' - ' + MAP_NAME[TAG.map], W / 2, 100);
+  g.fillText(MODE_NAME[TAG.variant] + ' - ' + MAP_NAME[TAG.map], W / 2, 100);
   let big = '', small = '', col = '#fff';
   const inMonsterRoom = net.online() && TAG.mode === 'monster';
   if (!inMonsterRoom) { big = '--:--'; small = 'REJOINS UNE SALLE MONSTER'; col = '#888'; }
   else if (TAG.phase === 'wait') { big = 'SEUL'; small = 'IL FAUT 2 JOUEURS'; col = '#888'; }
   else if (TAG.phase === 'lobby') {
     big = clock2(TAG.endUntil - now);
-    const n = TAG.step === 'map' ? TAG.vc[2] + TAG.vc[3] : TAG.vc[0] + TAG.vc[1];   // combien ont déjà voté
-    small = (TAG.step === 'map' ? '1. VOTE LA MAP' : '2. VOTE LE MODE') + ' (' + n + '/' + roomIds().length + ')';
+    const part = TAG.step === 'map' ? TAG.vc.slice(0, 4) : TAG.vc.slice(4);
+    small = (TAG.step === 'map' ? '1. VOTE LA MAP' : '2. VOTE LE MODE') + ' (' + part.reduce((a, b) => a + b, 0) + '/' + roomIds().length + ')';
     col = TAG.step === 'map' ? '#8ce99a' : '#ff8787';
   }
   else if (TAG.phase === 'play') {
     big = clock2(TAG.roundEndAt - now);
     const alive = roomIds().filter(id => inRound(id) && !TAG.it.has(id) && !TAG.dead.has(id)).length;
-    small = 'MANCHE ' + TAG.round + ' - ' + alive + ' EN VIE';
+    small = monsterAsleep() ? 'LE MONSTRE DORT : ' + Math.ceil((TAG.graceUntil - now) / 1000) + ' S' : 'MANCHE ' + TAG.round + ' - ' + alive + ' EN VIE';
   } else { big = TAG.win === 'monster' ? 'MONSTRE' : 'SURVIE'; small = TAG.win === 'monster' ? 'LE MONSTRE A GAGNE' : 'LES GORILLES ONT GAGNE'; col = '#69db7c'; }
-  g.fillStyle = col; g.font = `${big.length > 5 ? 64 : 92}px ${PX}`; g.fillText(big, W / 2, 215);
-  g.fillStyle = '#ccc'; g.font = `16px ${PX}`; g.fillText(small, W / 2, 310);
-  // les votes
-  const [a, b, c, d] = TAG.vc;
-  g.font = `15px ${PX}`;
-  g.fillStyle = '#ff8787'; g.fillText(`1 MONSTRE ${a}   SHAPESHIFTER ${b}`, W / 2, 380);
-  g.fillStyle = '#8ce99a'; g.fillText(`JUNGLE ${c}   ARENE ${d}`, W / 2, 420);
-  g.fillStyle = '#888'; g.font = `11px ${PX}`; g.fillText(inMonsterRoom && TAG.phase === 'wait' ? 'TOUT SEUL : A = MONSTRE / NORMAL' : 'D\'ABORD LA MAP, PUIS LE MODE', W / 2, 470);
+  g.fillStyle = col; g.font = `${big.length > 5 ? 64 : 92}px ${PX}`; g.fillText(big, W / 2, 205);
+  g.fillStyle = '#ccc'; g.font = `16px ${PX}`; g.fillText(small, W / 2, 295);
+  // les votes (le vote en cours en couleur, l'autre en gris)
+  g.font = `13px ${PX}`;
+  const line = (list, names, from, y, on) => {
+    g.fillStyle = on ? '#fff' : '#666';
+    g.fillText(list.map((k, i) => names[k].replace(/^(LA |LE |LES |L')/, '') + ' ' + TAG.vc[from + i]).join('  '), W / 2, y);
+  };
+  line(MAPS, MAP_NAME, 0, 360, TAG.step === 'map');
+  line(MODES, MODE_NAME, 4, 400, TAG.step === 'mode');
+  g.fillStyle = '#888'; g.font = `11px ${PX}`; g.fillText(inMonsterRoom && TAG.phase === 'wait' ? 'TOUT SEUL : A = MONSTRE / NORMAL' : 'D\'ABORD LA MAP, PUIS LE MODE', W / 2, 465);
   campTex.needsUpdate = true;
 }
-// la dalle choisie brille, l'autre est sombre
+// les panneaux montrent ce qu'on vote ; la dalle en tête brille, les autres moins
 function antreSigns() {
-  // pendant un vote : les dalles de ce vote sont allumées (le choix en tête un peu plus), les autres presque éteintes
-  const voting = TAG.mode === 'monster' && TAG.phase === 'lobby' ? (TAG.step === 'map' ? 'm' : 'v') : null;
+  const voting = votingKind();
   campPads.forEach(p => {
-    const chosen = (p.kind === 'v' ? TAG.variant : TAG.map) === p.val;
-    const k = voting ? (p.kind !== voting ? 0.12 : chosen ? 1 : 0.55) : chosen ? 1 : 0.3;
-    p.pad.material.color.copy(p.color).multiplyScalar(k);
+    const o = padOpt(p);
+    if (p.sign.material.map !== o.tex) { p.sign.material.map = o.tex; p.sign.material.needsUpdate = true; }
+    const chosen = (o.kind === 'v' ? TAG.variant : TAG.map) === o.val;
+    p.pad.material.color.copy(o.color).multiplyScalar(chosen ? 1 : voting ? 0.5 : 0.25);
   });
   drawAntreBoard();
 }
@@ -2455,13 +2567,15 @@ function antreSigns() {
 let padVote = { v: null, m: null };
 function checkPads(now) {
   torchFlames.forEach((f, i) => f.scale.set(1, 0.85 + 0.3 * Math.abs(Math.sin(now / 130 + i * 1.7)), 1));   // les flammes dansent
-  if (!net.online() || TAG.mode !== 'monster' || TAG.phase !== 'lobby' || deadUntil) return;
-  const h = myHead(), half = CAMP.PAD / 2, voting = TAG.step === 'map' ? 'm' : 'v';
+  const voting = votingKind();
+  if (!net.online() || !voting || deadUntil) return;
+  const h = myHead(), half = CAMP.PAD / 2;
   for (const p of campPads) {
-    if (p.kind === voting && Math.abs(h.x - p.x) < half && Math.abs(h.z - p.z) < half && padVote[p.kind] !== p.val) {
-      padVote[p.kind] = p.val;
-      myVote(p.kind, p.val);
-      toast('TON VOTE : ' + p.title, '#' + p.color.getHexString(), 1500);
+    const o = p[voting];
+    if (Math.abs(h.x - p.x) < half && Math.abs(h.z - p.z) < half && padVote[voting] !== o.val) {
+      padVote[voting] = o.val;
+      myVote(voting, o.val);
+      toast('TON VOTE : ' + o.title, '#' + o.color.getHexString(), 1500);
       buzz(0.5, 80);
     }
   }
@@ -2482,7 +2596,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 29;
+const GAME_VERSION = 30;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -2518,7 +2632,7 @@ function drawScreen() {
     if (!net.online() || TAG.phase === 'wait') tl = 'BE THE MONSTER : tout seul, A = monstre / normal';
     else if (TAG.phase === 'lobby') { tl = `MONSTRE : au camp, vote ${TAG.step === 'map' ? 'de la map' : 'du mode'} ${clock2(TAG.endUntil - performance.now())}`; tc = '#ffd43b'; }
     else if (TAG.phase === 'play') tl = `MONSTRE : manche ${TAG.round}, ${clock2(TAG.roundEndAt - performance.now())}, `
-      + (iAmMonster() ? 'TU ES LE MONSTRE' : TAG.variant === 'shape' ? 'shapeshifter cache' : nameOf([...TAG.it][0]) + ' est le monstre') + ` (${TAG.dead.size} mort${TAG.dead.size > 1 ? 's' : ''})`;
+      + (iAmMonster() ? 'TU ES LE MONSTRE' : TAG.variant === 'shape' ? 'shapeshifter cache' : TAG.it.size + ' monstre' + (TAG.it.size > 1 ? 's' : '')) + ` (${MODE_NAME[TAG.variant]})`;
     else { tl = 'MONSTRE : manche finie, la suivante arrive…'; tc = '#ffd43b'; }
   }
   else if (!net.online()) { tl = 'MODE : INFECTION (rejoins une salle)'; tc = '#888'; }
@@ -2556,7 +2670,7 @@ function joinRoom(code, key = code) {
   TAG.mode = pickedMode;                                          // le mode choisi s'applique maintenant
   TAG.phase = 'wait'; TAG.it.clear(); TAG.round = 0; tagSeen.round = 0; tagSeen.phase = 'wait';
   TAG.stats.clear(); TAG.scores = []; TAG.win = null; TAG.dead.clear(); TAG.lastMonster = null;
-  TAG.variant = 'one'; TAG.map = 'foret'; TAG.votes.clear(); TAG.vc = [0, 0, 0, 0]; TAG.players.clear(); padVote = { v: null, m: null };
+  TAG.variant = 'one'; TAG.map = 'foret'; TAG.votes.clear(); TAG.vc = Array(8).fill(0); TAG.players.clear(); padVote = { v: null, m: null };
   refreshTagColors();
   net.join(typed, (pickedMode === 'monster' ? 'monstre-' : '') + key);   // une salle par mode
   if (pickedMode === 'monster' && zoneOf(myHead()) !== 'antre') teleportTo(antreSpot());   // Be the monster : on arrive dans l'Antre
@@ -2600,7 +2714,7 @@ function pressKey(label) {
   else if (label === 'OPTION 2') { if (canPickLook()) applyMyLook('big'); }
   else if (label === 'MODE MONSTER') { pickedMode = 'monster'; applyModeUI(); }
   else if (label === 'MODE INFECTION') { pickedMode = 'infection'; applyModeUI(); }
-  else if (label.startsWith('VOTE ')) { const k = campPads.find(x => x.label === label); if (k) myVote(k.kind, k.val); }   // (tests : comme marcher sur une dalle)
+  else if (label.startsWith('VOTE ')) { const o = campPads.flatMap(p => [p.m, p.v]).find(x => 'VOTE ' + x.val.toUpperCase() === label); if (o) myVote(o.kind, o.val); }   // (tests : comme marcher sur une dalle)
   drawScreen();
 }
 // Le mode choisi au bureau ne change rien tout de suite : il s'applique quand on rejoint une salle (OK avec un code).
@@ -2842,6 +2956,8 @@ function zoneOf(p) {
   if (Math.abs(p.z - MAP2.z) < MAP2.size && Math.abs(p.x - MAP2.x) < MAP2.size) return 'terrier';
   if (Math.abs(p.x - MAP3.x) < MAP3.size && Math.abs(p.z - MAP3.z) < MAP3.size) return 'foret';
   if (Math.abs(p.x - MAP4.x) < MAP4.size && Math.abs(p.z - MAP4.z) < MAP4.size) return 'antre';
+  if (Math.abs(p.x - MAP5.x) < MAP5.size && Math.abs(p.z - MAP5.z) < MAP5.size) return 'ruines';
+  if (Math.abs(p.x - MAP6.x) < MAP6.size && Math.abs(p.z - MAP6.z) < MAP6.size) return 'chantier';
   return 'lobby';
 }
 let skyZone = 'lobby';
@@ -2859,6 +2975,8 @@ function updatePortals(t) {
     if (zone === 'terrier') setSky(0x6a4c93, 0xf2a36b);          // le Terrier : coucher de soleil
     else if (zone === 'foret') setSky(0x2f7a8f, 0xd2ecc4);       // la Forêt : ciel vert d'eau
     else if (zone === 'antre') setSky(0x0f1733, 0x4b5f8a);       // le Camp : la nuit
+    else if (zone === 'ruines') setSky(0x3d8fd1, 0xf4dcae);      // les Ruines : ciel du désert
+    else if (zone === 'chantier') setSky(0x1b2238, 0x9a6a45);    // le Chantier : le soir, orange en bas
     else setSky(0x3f86d6, 0xbfe0ff);
   }
   sky.position.copy(head);                             // le ciel suit la tête (il est toujours « à l'infini »)
