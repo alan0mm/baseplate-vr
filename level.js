@@ -272,6 +272,29 @@ export const MAP3 = { x: -320, z: 0, size: 44 };
   }
 }
 
+// ================= MAP 4 : « LE CAMP » (l'attente de BE THE MONSTER, loin à l'est) =================
+// Une clairière en plein air, la nuit, entourée d'un muret de pierres et de torches.
+// Au milieu : le TOTEM, avec un écran sur chacune de ses 4 faces (le temps, le mode, la map, les votes).
+// Autour du totem : 4 DALLES de couleur. On vote en marchant dessus (pas besoin des mains).
+// Les écrans, les dalles qui brillent et les panneaux sont faits dans index.html.
+export const MAP4 = { x: 320, z: 0, size: 18 };
+export const CAMP = { R: 10, TOTEM: 1.4, TOTEM_H: 4.2, PAD: 2.2, PAD_D: 5 };
+{
+  const ox = MAP4.x, oz = MAP4.z, { R, TOTEM, TOTEM_H } = CAMP;
+  const SAND = ['#c9b48a', '#b9a47a'], STONE = ['#6f6a63', '#5e5a54'], TOTEM_C = ['#3d2b52', '#33244a'], LOG = ['#6b4429', '#583720'];
+  add(ox, -0.5, oz, 2 * R + 2, 1, 2 * R + 2, SAND);                                     // le sol de sable
+  add(ox, 0.4, oz - R, 2 * R + 0.8, 0.8, 0.8, STONE); add(ox, 0.4, oz + R, 2 * R + 0.8, 0.8, 0.8, STONE);   // le muret
+  add(ox - R, 0.4, oz, 0.8, 0.8, 2 * R, STONE); add(ox + R, 0.4, oz, 0.8, 0.8, 2 * R, STONE);
+  // le totem : un socle en marches, puis la colonne (on peut grimper dessus)
+  add(ox, 0.2, oz, TOTEM + 1.6, 0.4, TOTEM + 1.6, STONE);
+  add(ox, 0.5, oz, TOTEM + 0.8, 0.2, TOTEM + 0.8, STONE);
+  pillar(ox, oz, TOTEM, TOTEM_H, TOTEM, TOTEM_C);
+  // les 4 poteaux des torches, aux coins
+  [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([sx, sz]) => pillar(ox + sx * (R - 1.2), oz + sz * (R - 1.2), 0.3, 2.2, 0.3, LOG));
+  // des troncs pour s'asseoir, entre les dalles
+  add(ox, 0.25, oz - 6.5, 3, 0.5, 0.6, LOG); add(ox - 6.5, 0.25, oz, 0.6, 0.5, 3, LOG); add(ox + 6.5, 0.25, oz, 0.6, 0.5, 3, LOG);
+}
+
 // ---------- Les portails : on y entre avec la tête → on arrive à « to » ----------
 // x, z = centre du portail ; w = largeur ; h = hauteur ; il est tourné vers le sud (+z)
 export const PORTALS = [
@@ -279,6 +302,7 @@ export const PORTALS = [
   { x: MAP2.x, z: MAP2.z + 11.2, w: 2, h: 2.6, to: [4, 0, 2.6], label: 'LOBBY', color: '#7048e8' },
   { x: -9, z: 2, w: 2, h: 2.6, to: [MAP3.x, 0, MAP3.z + 14.5], label: 'LA FORET', color: '#2f9e44' },
   { x: MAP3.x, z: MAP3.z + 17.2, w: 2, h: 2.6, to: [-9, 0, -0.4], label: 'LOBBY', color: '#7048e8' },
+  { x: MAP4.x, z: MAP4.z + 8.6, w: 2, h: 2.6, to: [-1.95, 0, -0.6], label: 'LOBBY', color: '#7048e8' },   // retour au clavier
 ];
 PORTALS.forEach(p => {
   add(p.x - p.w / 2 - 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, GOLD);              // montants
