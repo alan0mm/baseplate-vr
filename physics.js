@@ -37,10 +37,17 @@ export const CFG = {
   LAUNCH_MIN: 0.3,      // m/s : en dessous, lâcher ne lance pas (pas de petite dérive)
   UNSTICK_DIST: 1.0,    // main tirée à plus d'1 m de sa prise (à travers un mur…) → elle lâche
   MAX_ARM: 1.5,         // une main ne s'éloigne jamais de plus de 1,5 m de la tête
+  // v31 : murs et sauts plus proches de GorillaLocomotion
+  STICK_MARGIN: 0.04,   // une main accrochée tient tant qu'on ne la tire pas à plus de 4 cm de la surface (les mains tremblent en VR)
+  WALL_SLIDE_MAX: 1.2,  // prise au mur finie : la main contre le mur freine la chute (on glisse à 1,2 m/s au plus)…
+  WALL_SLIDE_DRAG: 3.0, // …et freine aussi sur les côtés
+  WALL_PUSH: true,      // pendant la glisse, pousser le mur avec la main relance (saut de mur)
+  HISTORY_WEIGHTED: true, // l'élan : les dernières images comptent plus (le saut suit le geste de la fin)
 };
 // l'ancienne physique (avant les tests), pour comparer
 export const LEGACY = { ...CFG, MAX_STEP: 1e9, MAX_FALL: 1e9, LEDGE_RELEASE: false, CLIP_DRIVEN: false,
-  BODY_HISTORY: false, LAUNCH_MIN: 0, UNSTICK_DIST: 1e9, MAX_ARM: 1e9 };
+  BODY_HISTORY: false, LAUNCH_MIN: 0, UNSTICK_DIST: 1e9, MAX_ARM: 1e9,
+  STICK_MARGIN: 0.01, WALL_SLIDE_MAX: 1e9, WALL_SLIDE_DRAG: 0, WALL_PUSH: false, HISTORY_WEIGHTED: false };
 
 // ---------- Collision boule ↔ boîte ----------
 const _q = new THREE.Vector3(), _d = new THREE.Vector3();
@@ -304,6 +311,7 @@ export function createPhysics(solids, cfg = CFG) {
     const driven = new THREE.Vector3();
     let drivenCount = 0;
     let floorTouch = false;
+    let wallSlide = false;
 
     hands.forEach((h, i) => {
       const local = handLocals[i];
@@ -316,10 +324,13 @@ export function createPhysics(solids, cfg = CFG) {
 
       if (h.anchored) {
         tmp.subVectors(h.world, h.anchor);
-        if (tmp.dot(h.normal) > 0.01 || (h.kind === 'floor' && lifting) || tmp.length() > C.UNSTICK_DIST) {
+        const away = tmp.dot(h.normal);
+        if (away > C.STICK_MARGIN || (h.kind === 'floor' && lifting) || tmp.length() > C.UNSTICK_DIST) {
           h.anchored = false;
           if (h.kind === 'wall') S.wallJumps++;
         } else {
+          // main un peu décollée (moins de STICK_MARGIN) : elle tient, mais ne tire pas le corps vers la surface
+          if (away > 0) tmp.addScaledVector(h.normal, -away);
           push.add(tmp.clone().negate());
           driven.sub(tmp);
           drivenCount++;
@@ -372,6 +383,14 @@ export function createPhysics(solids, cfg = CFG) {
             if (depth > 0) push.addScaledVector(h.normal, depth);
             const into = S.velocity.dot(h.normal);
             if (into < 0) S.velocity.addScaledVector(h.normal, -into);
+            if (kind === 'wall') {
+              wallSlide = true;                       // plus de prise : la main frotte le mur (on glisse)
+              // la main pousse le mur → c'est un geste : il compte pour l'élan (on part en arrière en lâchant)
+              if (C.WALL_PUSH && depth > 0 && handVel.dot(h.normal) < -0.3) {
+                driven.addScaledVector(h.normal, depth);
+                drivenCount++;
+              }
+            }
           }
           pushCount++;
         }
@@ -395,6 +414,11 @@ export function createPhysics(solids, cfg = CFG) {
       S.velocity.y = Math.max(S.velocity.y - C.GRAVITY * dt, -C.MAX_FALL);
       const drag = Math.max(0, 1 - C.AIR_DRAG * dt);
       S.velocity.x *= drag; S.velocity.z *= drag;
+      if (wallSlide) {                              // glisse contre le mur : la chute est freinée
+        if (S.velocity.y < -C.WALL_SLIDE_MAX) S.velocity.y = -C.WALL_SLIDE_MAX;
+        const f = Math.exp(-C.WALL_SLIDE_DRAG * dt);
+        S.velocity.x *= f; S.velocity.z *= f;
+      }
       moveBody(S.velocity.clone().multiplyScalar(dt), headLocal, normals);
     } else if (onWall) {
       S.velocity.set(0, 0, 0);
@@ -437,8 +461,9 @@ export function createPhysics(solids, cfg = CFG) {
       if (S.history.length > C.HISTORY) S.history.shift();
     } else if (S.history.length) {
       const launch = new THREE.Vector3();
-      S.history.forEach(v => launch.add(v));
-      launch.divideScalar(S.history.length);
+      let wsum = 0;
+      S.history.forEach((v, i) => { const w = C.HISTORY_WEIGHTED ? i + 1 : 1; launch.addScaledVector(v, w); wsum += w; });   // la plus récente pèse le plus
+      launch.divideScalar(wsum);
       if (launch.length() < C.LAUNCH_MIN) launch.set(0, 0, 0);   // geste trop lent : on ne lance pas
       launch.multiplyScalar(C.JUMP_MULT);
       launch.add(S.velocity);
