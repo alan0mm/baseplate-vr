@@ -167,10 +167,21 @@ add(1.8, 0.7, 8, 0.4, 1.4, 2, WALL);
 // ================= MAP 2 : « LE TERRIER » (petite arène fermée, loin au sud) =================
 // Faite pour semer les GRANDS : fentes de 0,45 m et tunnels de 0,9 m de haut.
 // Un joueur normal (corps 0,36 m de large, 0,66 m de haut) passe ; un grand (0,58 m, 1,06 m) est bloqué.
-export const MAP2 = { x: 0, z: 320, size: 26 };
+// les maps de Be the monster sont agrandies de K (le monstre est très grand) : les places des choses s'écartent,
+// mais les fentes, tunnels, marches et branches gardent leur taille (pour les gorilles)
+export const MAP_K = 1.6;
+const K = MAP_K;
+// murs invisibles et plafonds (rien n'est dessiné, ça bloque seulement)
+export const INVISIBLE = [];
+const fence = (ox, oz, R, top) => {
+  INVISIBLE.push([ox, top / 2, oz - R - 0.5, 2 * R + 2, top + 2, 1], [ox, top / 2, oz + R + 0.5, 2 * R + 2, top + 2, 1]);
+  INVISIBLE.push([ox - R - 0.5, top / 2, oz, 1, top + 2, 2 * R + 2], [ox + R + 0.5, top / 2, oz, 1, top + 2, 2 * R + 2]);
+  INVISIBLE.push([ox, top + 0.5, oz, 2 * R + 2, 1, 2 * R + 2]);                     // le plafond
+};
+export const MAP2 = { x: 0, z: 320, size: Math.round(26 * K) };
 export const SLIT = 0.45, TUNNEL_H = 0.9;
 {
-  const ox = MAP2.x, oz = MAP2.z, R = 12, H = 4;
+  const ox = MAP2.x, oz = MAP2.z, R = 12 * K, H = 4;
   const FLOOR = ['#5a4b6b', '#4b3e5a'], OUT = ['#3f3550', '#342b43'], HUT = ['#c8a77a', '#b08f62'],
     DIV = ['#5f8fc9', '#4a77ad'], TUB = ['#d46a4a', '#b5543a'], POST = ['#6aa85b', '#548c47'];
   // mur entre deux points (sur x ou sur z), de y0 à y1
@@ -193,29 +204,31 @@ export const SLIT = 0.45, TUNNEL_H = 0.9;
   pillar(ox - C - 0.6, oz + 2.2, 1, 1.3, 1, TUB);                            // une marche pour grimper au toit
 
   // deux longs murs avec une fente au milieu : le grand doit faire le tour
-  [-7.5, 7.5].forEach(x => { wallZ(-5, -s, x, 0, 3, DIV); wallZ(s, 5, x, 0, 3, DIV); });
-  wallX(-4, -s, -7.5, 0, 3, DIV); wallX(s, 4, -7.5, 0, 3, DIV);
+  [-7.5 * K, 7.5 * K].forEach(x => { wallZ(-5 * K, -s, x, 0, 3, DIV); wallZ(s, 5 * K, x, 0, 3, DIV); });
+  wallX(-4 * K, -s, -7.5 * K, 0, 3, DIV); wallX(s, 4 * K, -7.5 * K, 0, 3, DIV);
 
   // tunnels bas (4 m de long, 1 m de large, 0,9 m de haut) : il faut se baisser
   const tunnelX = (x0, x1, z) => {
     wallX(x0, x1, z - 0.65, 0, TUNNEL_H, TUB); wallX(x0, x1, z + 0.65, 0, TUNNEL_H, TUB);
     add(ox + (x0 + x1) / 2, TUNNEL_H + 0.15, oz + z, x1 - x0, 0.3, 1.6, TUB);
   };
-  tunnelX(-10, -6, 9);
-  tunnelX(6, 10, -9.5);
+  tunnelX(-10 * K, -6 * K, 9 * K);
+  tunnelX(6 * K, 10 * K, -9.5 * K);
 
   // forêts de poteaux : 0,45 m entre deux poteaux, on se faufile
   const posts = (cx, cz) => { for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) pillar(ox + cx + i * 1.05, oz + cz + j * 1.05, 0.6, 2.5, 0.6, POST); };
-  posts(-9, -9);
-  posts(9, 8.5);
+  posts(-9 * K, -9 * K);
+  posts(9 * K, 8.5 * K);
+  posts(-14, 4); posts(14, -3);                                              // (deux de plus : la map est plus grande)
+  fence(ox, oz, R, 9);
 }
 
 // ================= MAP 3 : « LA FORÊT » (loin à l'ouest) =================
 // De grands arbres à escalader : les branches font comme des barreaux d'échelle.
 // Au milieu, une cabane dans l'arbre reliée à 3 arbres par des ponts étroits. Des troncs couchés et des buissons pour se cacher.
-export const MAP3 = { x: -320, z: 0, size: 44 };
+export const MAP3 = { x: -320, z: 0, size: Math.round(44 * K) };
 {
-  const ox = MAP3.x, oz = MAP3.z, R = 20;
+  const ox = MAP3.x, oz = MAP3.z, R = 20 * K;
   const GROUND = ['#4f6b3a', '#435c31'], HEDGE = ['#2f6b2c', '#275a25'], BARK = ['#6b4429', '#583720'],
     CANOPY = ['#3f8f3a', '#33772f'], WOOD = ['#a8794a', '#8c623a'], STONE = ['#8a8f86', '#767a72'], BUSH = ['#4c9e3f', '#3f8634'];
   let seed = 11;
@@ -255,21 +268,22 @@ export const MAP3 = { x: -320, z: 0, size: 44 };
   });
 
   // la forêt : des arbres sur une grille un peu tordue (on garde de la place au centre et à l'arrivée au sud)
-  for (let gx = -16; gx <= 16; gx += 6.5) for (let gz = -16; gz <= 16; gz += 6.5) {
+  for (let gx = -26; gx <= 26; gx += 6.5) for (let gz = -26; gz <= 26; gz += 6.5) {
     const x = gx + (rnd() - 0.5) * 3, z = gz + (rnd() - 0.5) * 3;
-    if (Math.hypot(x, z) < 6.5 || (Math.abs(x) < 4 && z > 10)) continue;
+    if (Math.hypot(x, z) < 6.5 || (Math.abs(x) < 4 && z > 10 * K)) continue;
     if (linked.some(([lx, lz]) => Math.hypot(x - lx, z - lz) < 4.5)) continue;
     tree(x, z, 5 + Math.floor(rnd() * 5), Math.floor(rnd() * 4));
   }
   // des troncs couchés, des rochers et des buissons pour se cacher
   [[-12, 4, 0], [5, -12, 1], [13, 9, 0], [-5, 14, 1]].forEach(([x, z, along]) =>
-    add(ox + x, 0.35, oz + z, along ? 0.7 : 5, 0.7, along ? 5 : 0.7, BARK));
-  [[11, -4], [-13, -12], [3, 13.5], [-15, 9]].forEach(([x, z]) => pillar(ox + x, oz + z, 1.6, 1.1, 1.3, STONE));
-  for (let i = 0; i < 14; i++) {
-    const x = (rnd() - 0.5) * 34, z = (rnd() - 0.5) * 34;
-    if (Math.hypot(x, z) < 4 || (Math.abs(x) < 3 && z > 12)) continue;
+    add(ox + x * K, 0.35, oz + z * K, along ? 0.7 : 5, 0.7, along ? 5 : 0.7, BARK));
+  [[11, -4], [-13, -12], [3, 13.5], [-15, 9]].forEach(([x, z]) => pillar(ox + x * K, oz + z * K, 1.6, 1.1, 1.3, STONE));
+  for (let i = 0; i < 34; i++) {
+    const x = (rnd() - 0.5) * 34 * K, z = (rnd() - 0.5) * 34 * K;
+    if (Math.hypot(x, z) < 4 || (Math.abs(x) < 3 && z > 12 * K)) continue;
     pillar(ox + x, oz + z, 1.2 + rnd() * 0.6, 0.9 + rnd() * 0.4, 1.2 + rnd() * 0.6, BUSH);
   }
+  fence(ox, oz, R, 14);
 }
 
 // ================= MAP 4 : « LE CAMP » (l'attente de BE THE MONSTER, loin à l'est) =================
@@ -293,14 +307,15 @@ export const CAMP = { R: 10, TOTEM: 1.4, TOTEM_H: 4.2, PAD: 2.2, PAD_D: 5 };
   [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([sx, sz]) => pillar(ox + sx * (R - 1.2), oz + sz * (R - 1.2), 0.3, 2.2, 0.3, LOG));
   // des troncs pour s'asseoir, entre les dalles
   add(ox, 0.25, oz - 6.5, 3, 0.5, 0.6, LOG); add(ox - 6.5, 0.25, oz, 0.6, 0.5, 3, LOG); add(ox + 6.5, 0.25, oz, 0.6, 0.5, 3, LOG);
+  fence(ox, oz, R, 10);
 }
 
 // ================= MAP 5 : « LES RUINES » (BE THE MONSTER, loin au sud-est) =================
 // Un vieux temple dans le désert : un grand temple en marches au milieu (avec un toit sur colonnes),
 // des colonnes cassées de toutes les hauteurs pour grimper, des bouts de murs en L pour se cacher, deux arches.
-export const MAP5 = { x: 320, z: 320, size: 40 };
+export const MAP5 = { x: 320, z: 320, size: Math.round(40 * K) };
 {
-  const ox = MAP5.x, oz = MAP5.z, R = 17;
+  const ox = MAP5.x, oz = MAP5.z, R = 17 * K;
   const SAND = ['#d9c08c', '#c7ad78'], STONE = ['#b8a27a', '#a08a64'], DARK = ['#8c7a5a', '#766648'], MOSS = ['#7f9a5a', '#6a8449'];
   let seed = 23;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -314,36 +329,38 @@ export const MAP5 = { x: 320, z: 320, size: 40 };
   // des marches pour monter sur le temple (au sud)
   for (let i = 0; i < 3; i++) pillar(ox, oz + 5.2 - i * 1, 1.4, 0.4 + i * 0.8, 1, STONE);
   // des colonnes cassées tout autour (de 1 à 5 m de haut)
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2 + rnd() * 0.2, r = 8.5 + rnd() * 5.5;
+  for (let i = 0; i < 30; i++) {
+    const a = (i / 30) * Math.PI * 2 + rnd() * 0.2, r = (8.5 + rnd() * 5.5) * K;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (Math.abs(x) < 2.5 && z > 11) continue;                                         // on garde l'arrivée (sud) libre
+    if (Math.abs(x) < 2.5 && z > 11 * K) continue;                                         // on garde l'arrivée (sud) libre
     pillar(ox + x, oz + z, 0.9, 1 + Math.floor(rnd() * 5), 0.9, i % 4 ? STONE : MOSS);
   }
   // des bouts de murs en L (pour se cacher)
-  [[-11, -11, 1, 1], [11, -11, -1, 1], [-11, 6, 1, -1], [11, 6, -1, -1]].forEach(([x, z, sx, sz]) => {
+  [[-11, -11, 1, 1], [11, -11, -1, 1], [-11, 6, 1, -1], [11, 6, -1, -1], [0, -20, 1, 1], [-20, 0, 1, -1], [20, -2, -1, 1]].forEach(([x, z, sx, sz]) => {
+    if (Math.abs(x) <= 11 && Math.abs(z) <= 11) { x *= K; z *= K; }
     add(ox + x + sx * 1.5, 1.4, oz + z, 3.4, 2.8, 0.5, STONE);
     add(ox + x, 1.4, oz + z + sz * 1.5, 0.5, 2.8, 3.4, STONE);
   });
   // deux arches (on passe dessous ou on grimpe dessus)
-  [[-7, -14], [7, -14]].forEach(([x, z]) => {
+  [[-7 * K, -14 * K], [7 * K, -14 * K]].forEach(([x, z]) => {
     pillar(ox + x - 1.3, oz + z, 0.7, 3, 0.7, STONE); pillar(ox + x + 1.3, oz + z, 0.7, 3, 0.7, STONE);
     slab(ox + x, 3.5, oz + z, 3.4, 0.9, DARK, 0.5);
   });
   // des blocs tombés par terre
-  for (let i = 0; i < 10; i++) {
-    const x = (rnd() - 0.5) * 30, z = (rnd() - 0.5) * 30;
-    if (Math.hypot(x, z) < 6.5 || (Math.abs(x) < 3 && z > 11)) continue;
+  for (let i = 0; i < 22; i++) {
+    const x = (rnd() - 0.5) * 30 * K, z = (rnd() - 0.5) * 30 * K;
+    if (Math.hypot(x, z) < 6.5 || (Math.abs(x) < 3 && z > 11 * K)) continue;
     add(ox + x, 0.35, oz + z, 1 + rnd(), 0.7, 0.8 + rnd(), DARK);
   }
+  fence(ox, oz, R, 12);
 }
 
 // ================= MAP 6 : « LE CHANTIER » (BE THE MONSTER, loin au sud-ouest) =================
 // Un chantier la nuit : des conteneurs empilés (on grimpe dessus, on se cache entre), un échafaudage à 3 étages,
 // une grue avec une échelle et un long bras tout en haut, des tuyaux et des palettes.
-export const MAP6 = { x: -320, z: 320, size: 40 };
+export const MAP6 = { x: -320, z: 320, size: Math.round(40 * K) };
 {
-  const ox = MAP6.x, oz = MAP6.z, R = 17;
+  const ox = MAP6.x, oz = MAP6.z, R = 17 * K;
   const CONCRETE = ['#8d8f91', '#7c7e80'], FENCE = ['#5c6670', '#4d565f'], STEEL = ['#e0a526', '#c28d1c'],
     PIPE = ['#9aa3ab', '#858d94'], WOOD = ['#a8794a', '#8c623a'];
   const CONT = [['#c92a2a', '#a61e1e'], ['#1971c2', '#145a9c'], ['#2b8a3e', '#22702f'], ['#e8590c', '#c24a09']];
@@ -351,21 +368,21 @@ export const MAP6 = { x: -320, z: 320, size: 40 };
   add(ox, 2, oz - R, 2 * R + 0.6, 4, 0.6, FENCE); add(ox, 2, oz + R, 2 * R + 0.6, 4, 0.6, FENCE);   // la palissade
   add(ox - R, 2, oz, 0.6, 4, 2 * R, FENCE); add(ox + R, 2, oz, 0.6, 4, 2 * R, FENCE);
   // les conteneurs (6 m x 2,4 m x 2,6 m) : en rangées, parfois l'un sur l'autre
-  const cont = (x, z, along, level, c) => add(ox + x, 1.3 + level * 2.6, oz + z, along ? 2.4 : 6, 2.6, along ? 6 : 2.4, CONT[c % 4]);
+  const cont = (x, z, along, level, c) => add(ox + x * K, 1.3 + level * 2.6, oz + z * K, along ? 2.4 : 6, 2.6, along ? 6 : 2.4, CONT[c % 4]);
   cont(-11, -10, 0, 0, 0); cont(-11, -10, 0, 1, 1); cont(-11, -6.5, 0, 0, 2);
   cont(10, -11, 1, 0, 3); cont(13.5, -11, 1, 0, 1); cont(13.5, -11, 1, 1, 0);
   cont(-12, 6, 1, 0, 1); cont(-8.5, 8, 1, 0, 3);
   cont(9, 7, 0, 0, 2); cont(9, 10.5, 0, 0, 0); cont(9, 7, 0, 1, 3);
   // l'échafaudage (3 étages de 2 m, avec un trou d'un côté pour monter)
   {
-    const sx = -2, sz = -11, W = 4;
+    const sx = -2 * K, sz = -11 * K, W = 4;
     [[1, 1], [1, -1], [-1, 1], [-1, -1]].forEach(([a, b]) => pillar(ox + sx + a * W / 2, oz + sz + b * W / 2, 0.15, 6.2, 0.15, STEEL));
     [2, 4, 6].forEach((y, i) => slab(ox + sx + (i % 2 ? 0.6 : -0.6), y, oz + sz, W - 1.2, W, WOOD, 0.15));
     for (let i = 1; i <= 5; i++) slab(ox + sx + W / 2 + 0.35, i * 1.1, oz + sz + W / 2 - 0.4, 0.5, 0.5, STEEL, 0.15);   // une petite échelle
   }
   // la grue : une tour avec des barreaux, puis un long bras tout en haut
   {
-    const gx = 5, gz = -2, H = 11;
+    const gx = 5 * K, gz = -2 * K, H = 11;
     pillar(ox + gx, oz + gz, 1.2, H, 1.2, STEEL);
     for (let i = 1; i * 1.2 < H - 0.6; i++) slab(ox + gx + (i % 2 ? 0.85 : -0.85), i * 1.2, oz + gz, 0.5, 0.8, STEEL, 0.15);
     slab(ox + gx - 5, H + 0.3, oz + gz, 12, 1, STEEL, 0.3);                          // le bras
@@ -373,9 +390,12 @@ export const MAP6 = { x: -320, z: 320, size: 40 };
     add(ox + gx - 9.5, H - 1.6, oz + gz, 1.2, 1, 1.2, CONCRETE);                     // …et la charge qui pend
   }
   // des gros tuyaux couchés et des piles de palettes
-  add(ox - 3, 0.5, oz + 4, 7, 1, 1, PIPE); add(ox - 3, 1.5, oz + 4, 5, 1, 1, PIPE);
-  add(ox + 1, 0.5, oz + 9, 1, 1, 5, PIPE);
-  [[-6, -1], [2, 12.5], [-14.5, -1], [14, 1]].forEach(([x, z], i) => pillar(ox + x, oz + z, 1.2, 0.4 + (i % 3) * 0.5, 1.2, WOOD));
+  add(ox - 3 * K, 0.5, oz + 4 * K, 7, 1, 1, PIPE); add(ox - 3 * K, 1.5, oz + 4 * K, 5, 1, 1, PIPE);
+  add(ox + 1 * K, 0.5, oz + 9 * K, 1, 1, 5, PIPE);
+  [[-6, -1], [2, 12.5], [-14.5, -1], [14, 1]].forEach(([x, z], i) => pillar(ox + x * K, oz + z * K, 1.2, 0.4 + (i % 3) * 0.5, 1.2, WOOD));
+  // des conteneurs en plus, dans la place gagnée
+  cont(-15, -1, 1, 0, 2); cont(-15, -1, 1, 1, 0); cont(15, -3, 1, 0, 1); cont(-8, 15, 0, 0, 3);
+  fence(ox, oz, R, 16);
 }
 
 // ---------- Les portails : on y entre avec la tête → on arrive à « to » ----------

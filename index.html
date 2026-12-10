@@ -31,7 +31,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=31';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, solidOf } from './level.js?v=32'; // la carte, le mannequin, l'ordinateur, les portails
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=35'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
@@ -54,7 +54,8 @@ document.body.appendChild(VRButton.createButton(renderer));
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87b8e8);
 scene.fog = new THREE.Fog(0x87b8e8, 80, 220);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x556644, 1.1));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x556644, 1.1);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff4e0, 1.5);
 sun.position.set(10, 20, 6);
 scene.add(sun);
@@ -92,6 +93,14 @@ function setSky(top, horizon) {
   scene.background.set(horizon); scene.fog.color.set(horizon);
 }
 setSky(0x3f86d6, 0xbfe0ff);
+// les maps de Be the monster sont sombres (on voit moins loin, les yeux du monstre brillent dans le noir)
+function setDark(dark) {
+  hemi.intensity = dark ? 0.22 : 1.1;
+  hemi.color.set(dark ? 0x8899cc : 0xffffff);
+  sun.intensity = dark ? 0.3 : 1.5;
+  sun.color.set(dark ? 0x9fb4ff : 0xfff4e0);
+  scene.fog.near = dark ? 6 : 80; scene.fog.far = dark ? 55 : 220;
+}
 
 function gridTexture(base, line, repeatX, repeatY) {
   const c = document.createElement('canvas');
@@ -155,6 +164,7 @@ const portalSolids = PORTAL_BLOCKS.map(b => solidOf(b, THREE.Vector3));
 }
 scene.add(portalGroup);
 solids.push(...portalSolids);
+INVISIBLE.forEach(b => solids.push(solidOf(b, THREE.Vector3)));   // murs invisibles et plafonds des maps
 let portalsOn = true;
 // en Be the monster : plus aucun portail (ni cadre, ni panneau, ni passage)
 function setPortals(on) {
@@ -326,6 +336,18 @@ new GLTFLoader().load('crawler.glb?v=1', gltf => {
   avs.forEach(av => { if (av && av.look === 'big') setLook(av, 'big', av.color); });
 }, undefined, err => console.warn('crawler.glb non chargé : le monstre reste un grand gorille', err));
 
+const EYE_GEO = new THREE.SphereGeometry(0.04, 10, 8);
+const EYE_MAT = new THREE.MeshBasicMaterial({ color: 0xff3a22, fog: false });
+let eyeHalo = null;
+function eyeHaloMat() {
+  if (eyeHalo) return eyeHalo;
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,90,60,1)'); gr.addColorStop(0.25, 'rgba(255,30,10,0.6)'); gr.addColorStop(1, 'rgba(255,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  eyeHalo = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true });
+  return eyeHalo;
+}
 function makeCrawler(me) {
   const root = cloneModel(crawlerTemplate);
   const bones = {};
@@ -339,15 +361,33 @@ function makeCrawler(me) {
   const wp = b => b.getWorldPosition(new THREE.Vector3());
   const arm = s => {
     const up = bones['UpperArm' + s], fo = bones['Forearm' + s], ha = bones['Hand' + s];
-    return {
-      up, fo, ha, lu: wp(up).distanceTo(wp(fo)), lf: wp(fo).distanceTo(wp(ha)),
-      fingers: ['In', 'Mid', 'Out'].flatMap(n => [1, 2, 3].map(k => bones['Finger' + n + k + s])).filter(Boolean),
-    };
+    // chaque doigt : ses 3 os et leur longueur (le bout du 3e = la pointe de la griffe)
+    const chains = ['In', 'Mid', 'Out'].map(n => [1, 2, 3].map(k => bones['Finger' + n + k + s])).filter(ch => ch.every(Boolean))
+      .map(ch => ch.map((b, k) => ({ b, len: k < 2 ? wp(b).distanceTo(wp(ch[k + 1])) : [0.239, 0.269, 0.239][['In', 'Mid', 'Out'].findIndex(n => b.name.includes(n))] || 0.25 })));
+    return { up, fo, ha, lu: wp(up).distanceTo(wp(fo)), lf: wp(fo).distanceTo(wp(ha)), chains };
   };
+  // la queue : 3 os qui pendent et ballottent (une petite chaîne de points avec de la gravité)
+  const tailBones = ['Tail1', 'Tail2', 'Tail3'].map(n => bones[n]).filter(Boolean);
+  const tail = tailBones.length === 3 ? {
+    bones: tailBones,
+    lens: [wp(tailBones[0]).distanceTo(wp(tailBones[1])), wp(tailBones[1]).distanceTo(wp(tailBones[2])), 0.585],
+    pts: null, prev: null, t: 0,
+  } : null;
+  // les yeux brillent : une petite boule rouge sur chaque œil, un halo autour, et une lumière rouge devant la tête
+  if (bones.Head) {
+    [-0.14, 0.14].forEach(x => {
+      const p = bones.Head.worldToLocal(new THREE.Vector3(x, 2.37, 1.25));
+      const eye = new THREE.Mesh(EYE_GEO, EYE_MAT); eye.position.copy(p); bones.Head.add(eye);
+      const halo = new THREE.Sprite(eyeHaloMat()); halo.position.copy(p); halo.scale.setScalar(0.5); bones.Head.add(halo);
+    });
+    const light = new THREE.PointLight(0xff2a1a, 3, 8, 1.6);
+    light.position.copy(bones.Head.worldToLocal(new THREE.Vector3(0, 2.3, 1.7)));
+    bones.Head.add(light);
+  }
   // en vue à la 1re personne, la tête (et la mâchoire, les dents, les yeux) disparaît : la caméra est dedans
   if (me && bones.Head) bones.Head.scale.setScalar(0.001);
   scene.add(root);
-  return { root, bones, rest, arm: { G: arm('L'), D: arm('R') } };
+  return { root, bones, rest, tail, arm: { G: arm('L'), D: arm('R') } };
 }
 
 // tourne un os de q (rotation en monde)
@@ -357,6 +397,51 @@ function turnBoneWorld(bone, q) {
   bone.parent.getWorldQuaternion(_q2);
   bone.quaternion.copy(_q2.invert().multiply(_q1));
   bone.updateWorldMatrix(false, true);
+}
+
+// les blocs proches d'un point (pour tester vite les griffes)
+function solidsNear(p, r) {
+  return solids.filter(b => p.x > b.min.x - r && p.x < b.max.x + r && p.y > b.min.y - r && p.y < b.max.y + r && p.z > b.min.z - r && p.z < b.max.z + r);
+}
+const insideAny = (list, p, pad) => list.some(b => p.x > b.min.x - pad && p.x < b.max.x + pad && p.y > b.min.y - pad && p.y < b.max.y + pad && p.z > b.min.z - pad && p.z < b.max.z + pad);
+const boneEnd = (b, len, s) => b.getWorldPosition(new THREE.Vector3()).addScaledVector(Y_AXIS.clone().applyQuaternion(b.getWorldQuaternion(new THREE.Quaternion())), len * s);
+
+const CLAW_REACH = 0.95;   // du poignet au bout des griffes (unités du modèle)
+const TAIL_STIFF = 0.3, TAIL_DAMP = 0.97, GRAVITY_Y = -9.8;
+
+function poseTail(c, s) {
+  const T = c.tail;
+  if (!T) return;
+  const now = performance.now();
+  const dt = T.t ? Math.min(0.05, (now - T.t) / 1000) : 0;
+  T.t = now;
+  // où serait la queue sans physique (pose de repos, avec le corps où il est)
+  const restPts = [...T.bones.map(b => b.getWorldPosition(new THREE.Vector3())), boneEnd(T.bones[2], T.lens[2], s)];
+  if (!T.pts || T.pts[0].distanceTo(restPts[0]) > 4 * s) {           // la première fois, ou téléporté : on repart de la pose
+    T.pts = restPts.map(p => p.clone()); T.prev = restPts.map(p => p.clone());
+  }
+  T.pts[0].copy(restPts[0]); T.prev[0].copy(restPts[0]);             // la base reste accrochée aux hanches
+  const k = 1 - Math.exp(-TAIL_STIFF * dt);
+  for (let i = 1; i < 4; i++) {
+    const p = T.pts[i], v = p.clone().sub(T.prev[i]).multiplyScalar(TAIL_DAMP);
+    T.prev[i].copy(p);
+    p.add(v); p.y += GRAVITY_Y * dt * dt;
+    p.lerp(restPts[i], k);                                            // un peu raide : elle revient doucement vers sa forme
+  }
+  const near = solidsNear(restPts[0], 3 * s);
+  for (let it = 0; it < 4; it++) {
+    for (let i = 1; i < 4; i++) {                                     // chaque morceau garde sa longueur
+      const a = T.pts[i - 1], b = T.pts[i], L = T.lens[i - 1] * s;
+      const d = b.clone().sub(a), len = d.length() || 1e-6;
+      b.copy(a).addScaledVector(d, L / len);
+    }
+    for (let i = 1; i < 4; i++) {                                     // et ne passe pas dans le sol (ni dans les blocs)
+      const p = T.pts[i], g = groundAt(p.clone().setY(p.y + 0.4 * s), s) + 0.08 * s;
+      if (p.y < g) p.y = g;
+      if (insideAny(near, p, 0.04 * s)) { p.copy(T.prev[i]); }
+    }
+  }
+  for (let i = 0; i < 3; i++) aimBone(T.bones[i], T.pts[i + 1].clone().sub(T.pts[i]));
 }
 
 function poseCrawler(av, headPos, headQuat, hands) {
@@ -376,19 +461,25 @@ function poseCrawler(av, headPos, headQuat, hands) {
   c.root.position.copy(headPos).sub(CRAWLER_EYES.clone().multiplyScalar(s).applyQuaternion(c.root.quaternion));
   c.root.updateMatrixWorld(true);
 
+  poseTail(c, s);                                         // la queue pend et ballotte
+
   // le cou et la tête suivent le regard (en haut / en bas), en rattrapant la bascule du corps
   const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(look.y, -1, 1)) + bend, -1.1, 1.2);
   const qp = new THREE.Quaternion().setFromAxisAngle(right, pitch * 0.5);
   if (c.bones.Neck2) turnBoneWorld(c.bones.Neck2, qp);
   if (c.bones.Head) turnBoneWorld(c.bones.Head, qp);
 
-  hands.forEach(({ ball, side, f }) => {
+  hands.forEach(({ ball, side, f, gripQ }) => {
     const a = c.arm[side];
     if (!a.up || !a.fo || !a.ha) return;
+    // les griffes vont vers l'avant de la manette (un peu vers le bas) et c'est leur BOUT qui est à la main :
+    // ce qui touche le sol ou attrape, c'est la pointe des griffes
+    const clawDir = new THREE.Vector3(0, 0, -1).applyQuaternion(gripQ || headQuat).addScaledVector(Y_AXIS, -0.35).normalize();
+    const target = ball.clone().addScaledVector(clawDir, -CLAW_REACH * s);
     a.up.scale.setScalar(1); a.ha.scale.setScalar(1);
     a.up.updateWorldMatrix(true, false);
     const sh = a.up.getWorldPosition(new THREE.Vector3());
-    const d = ball.clone().sub(sh);
+    const d = target.clone().sub(sh);
     let dist = d.length();
     // ses bras sont très longs : quand la main est près, le bras se replie et rétrécit (la griffe garde sa taille)
     const k = THREE.MathUtils.clamp(dist / (0.72 * (a.lu + a.lf) * s), 0.28, 1.15);
@@ -408,9 +499,22 @@ function poseCrawler(av, headPos, headQuat, hands) {
     const wrist = sh.clone().addScaledVector(dn, dist);
     aimBone(a.up, elbow.clone().sub(sh));
     aimBone(a.fo, wrist.sub(elbow));
-    // les griffes se ferment avec la gâchette
+    // la main : les doigts sortent ~40° au-dessus de l'os de la main, on la penche d'autant vers le bas
+    aimBone(a.ha, clawDir.clone().addScaledVector(Y_AXIS, -0.8));
+    // les griffes se ferment avec la gâchette…
     const t = f ? THREE.MathUtils.clamp(+f[0] || 0, 0, 1) : 0;
-    a.fingers.forEach(b => b.rotateX(-(0.1 + 0.55 * t)));
+    a.chains.forEach(ch => ch.forEach(({ b }) => b.rotateX(-(0.1 + 0.55 * t))));
+    // …mais ne passent ni dans le sol ni dans les murs : un os de doigt qui rentre dans un bloc se relève
+    const near = solidsNear(ball, 2 * s);
+    if (near.length) a.chains.forEach(ch => ch.forEach(({ b, len }, j) => {
+      for (let tries = 0; tries < 6; tries++) {
+        b.updateWorldMatrix(true, false);
+        const tip = boneEnd(b, len, s);
+        if (!insideAny(near, tip, 0.01)) break;
+        b.rotateX(0.25);
+      }
+      b.updateWorldMatrix(false, true);
+    }));
   });
   c.root.updateMatrixWorld(true);
 }
@@ -1377,6 +1481,7 @@ function releaseGrab(i) {
   held[i] = null;
   if (h.type === 'head') unstretchHead(victimTete(h.v));   // la tête reprend sa place
   removeTear(h.tear);                                      // la chair qui s'étirait se remet en place
+  if (h.type === 'body') throwBody(h);                     // je lâche un joueur : il part avec l'élan de ma main
   if (h.type === 'head' || h.type === 'body' || h.type === 'parm') return;   // lâché avant d'avoir arraché : rien ne se passe
   if (h.type === 'arm') { clearTear(h.a); if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
@@ -1390,6 +1495,12 @@ function releaseGrab(i) {
 // les objets tenus suivent la main (avant la physique)
 function updateHeld(now) {
   held.forEach((h, i) => {
+    if (h && h.type === 'body') {     // je porte un joueur : je retiens le geste de ma main, pour le lancer
+      h.trail = h.trail || [];
+      h.trail.push({ t: now, p: handMeshes[i].position.clone() });
+      while (h.trail.length > 2 && now - h.trail[0].t > 0.1) h.trail.shift();
+      return;
+    }
     if (!h || h.type !== 'prop') return;
     const q = grips[i].getWorldQuaternion(new THREE.Quaternion());
     h.e.prop.quat.copy(q).multiply(h.q);
@@ -1490,7 +1601,7 @@ function tryGrabHead(i) {
 function bodyHold(i, v) {
   const r = remotes.get(v);
   const off = r ? r.head.clone().sub(handMeshes[i].position) : new THREE.Vector3();
-  return { type: 'body', v, off };
+  return { type: 'body', v, off, trail: [] };
 }
 // où doit être la tête du joueur que je porte
 function carryTarget(v) {
@@ -1501,7 +1612,26 @@ function carryTarget(v) {
 // Il m'envoie où ma tête doit être ; mon corps y va (les mains lâchent le sol) et, quand il me lâche,
 // je garde l'élan : il peut me lancer.
 let carriedBy = null;                  // { from, t: position voulue de ma tête, at: quand }
+let pendingThrow = null;               // on vient de me lancer : ma nouvelle vitesse
+const THROW_BOOST = 1.6, THROW_MAX = 16;
+// je lâche le joueur que je portais : s'il partait vite, il est lancé (le monstre jette les gorilles)
+function throwBody(h) {
+  const tr = h.trail || [];
+  if (tr.length < 2 || !net.online()) return;
+  const a = tr[0], b = tr[tr.length - 1];
+  if (b.t <= a.t) return;
+  const vel = b.p.clone().sub(a.p).divideScalar(b.t - a.t).multiplyScalar(THROW_BOOST);
+  if (vel.length() < 1.5) return;                       // lâché doucement : il tombe, c'est tout
+  if (vel.length() > THROW_MAX) vel.setLength(THROW_MAX);
+  net.send({ t: 'throw', v: h.v, vel: r3(vel) });
+}
 function applyCarry(S, dt) {
+  if (pendingThrow) {                  // lancé ! les mains lâchent tout
+    S.velocity.copy(pendingThrow); S.grounded = false;
+    S.hands.forEach(h => { h.anchored = false; });
+    pendingThrow = null; carriedBy = null;
+    buzz(0.8, 200);
+  }
   if (!carriedBy) return;
   if (deadUntil || performance.now() - carriedBy.at > 300) { carriedBy = null; return; }   // plus de nouvelles : il m'a lâché
   const want = carriedBy.t.clone().sub(myHead().sub(rig.position));       // où mon rig doit être
@@ -1917,6 +2047,8 @@ function onNet(m) {
     dropLocal(e);                                  // quelqu'un me le prend
     e.prop.held = true;
     remoteHolder.set(e.id, from);
+  } else if (m.t === 'throw') {         // un monstre me lance
+    if (m.v === net.myId && Array.isArray(m.vel) && !deadUntil) { pendingThrow = V(m.vel); carriedBy = null; }
   } else if (m.t === 'rel') {
     const e = findThing(m.id);
     if (!e || remoteHolder.get(e.id) !== from) return;
@@ -2256,8 +2388,8 @@ function applyTagState(m) {
 // Les autres sont des gorilles normaux. Quand tous les gorilles sont morts (décapités), on refait une manche.
 // Si le temps (3 min) finit avant, les gorilles encore en vie ont gagné.
 // l'arrivée dans chaque map (là où arrivent les portails du lobby)
-const MAP_ARRIVAL = { foret: [MAP3.x, 0, MAP3.z + 14.5], terrier: [MAP2.x, 0, MAP2.z + 8.5],
-  ruines: [MAP5.x, 0, MAP5.z + 14.5], chantier: [MAP6.x, 0, MAP6.z + 14.5] };
+const MAP_ARRIVAL = { foret: [MAP3.x, 0, MAP3.z + 14.5 * MAP_K], terrier: [MAP2.x, 0, MAP2.z + 8.5 * MAP_K],
+  ruines: [MAP5.x, 0, MAP5.z + 14.5 * MAP_K], chantier: [MAP6.x, 0, MAP6.z + 14.5 * MAP_K] };
 const inRound = (id = net.myId) => TAG.players.has(id);
 function startMonsterRound() {
   if (!inRound()) return;                              // arrivé pendant la manche : on attend dans l'Antre
@@ -2281,8 +2413,8 @@ function goAntre() { if (ME.look !== 'base' && TAG.phase !== 'wait') applyMyLook
 // un endroit libre au hasard dans une map (on vérifie que la tête et le corps n'y touchent rien),
 // si on veut : à au moins minD mètres du point (fx, fz)
 function randomSpot(zone, fx = 0, fz = 0, minD = 0) {
-  const area = { terrier: { x: MAP2.x, z: MAP2.z, r: 10.5 }, foret: { x: MAP3.x, z: MAP3.z, r: 17 },
-    ruines: { x: MAP5.x, z: MAP5.z, r: 15.5 }, chantier: { x: MAP6.x, z: MAP6.z, r: 15.5 } }[zone] || { x: 0, z: 0, r: 22 };
+  const area = { terrier: { x: MAP2.x, z: MAP2.z, r: 10.5 * MAP_K }, foret: { x: MAP3.x, z: MAP3.z, r: 17 * MAP_K },
+    ruines: { x: MAP5.x, z: MAP5.z, r: 15.5 * MAP_K }, chantier: { x: MAP6.x, z: MAP6.z, r: 15.5 * MAP_K } }[zone] || { x: 0, z: 0, r: 22 };
   const p = new THREE.Vector3();
   for (let k = 0; k < 80; k++) {
     p.set(area.x + (Math.random() * 2 - 1) * area.r, 0, area.z + (Math.random() * 2 - 1) * area.r);
@@ -3106,7 +3238,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 35;
+const GAME_VERSION = 36;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -3485,12 +3617,13 @@ function updatePortals(t) {
   const zone = zoneOf(head);
   if (zone !== skyZone) {
     skyZone = zone;
-    if (zone === 'terrier') setSky(0x6a4c93, 0xf2a36b);          // le Terrier : coucher de soleil
-    else if (zone === 'foret') setSky(0x2f7a8f, 0xd2ecc4);       // la Forêt : ciel vert d'eau
-    else if (zone === 'antre') setSky(0x0f1733, 0x4b5f8a);       // le Camp : la nuit
-    else if (zone === 'ruines') setSky(0x3d8fd1, 0xf4dcae);      // les Ruines : ciel du désert
-    else if (zone === 'chantier') setSky(0x1b2238, 0x9a6a45);    // le Chantier : le soir, orange en bas
+    if (zone === 'terrier') setSky(0x140a22, 0x3a2030);          // le Terrier : la nuit, un reste de rouge
+    else if (zone === 'foret') setSky(0x06110f, 0x16261e);       // la Forêt : nuit noire et verte
+    else if (zone === 'antre') setSky(0x05080f, 0x161d2e);       // le Camp : la nuit
+    else if (zone === 'ruines') setSky(0x0b0f1f, 0x2a2420);      // les Ruines : nuit dans le désert
+    else if (zone === 'chantier') setSky(0x07090f, 0x2b1d14);    // le Chantier : la nuit, un peu orange en bas
     else setSky(0x3f86d6, 0xbfe0ff);
+    setDark(['terrier', 'foret', 'antre', 'ruines', 'chantier'].includes(zone));
   }
   sky.position.copy(head);                             // le ciel suit la tête (il est toujours « à l'infini »)
   followSun(head);
