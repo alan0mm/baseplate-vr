@@ -31,7 +31,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=31';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=35'; // la carte, le mannequin, l'ordinateur, les portails
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=36'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
@@ -115,6 +115,90 @@ function gridTexture(base, line, repeatX, repeatY) {
   return t;
 }
 
+// ---------- Relooking : chaque bloc reçoit une vraie matière selon sa couleur ----------
+// vert = herbe / mousse, brun foncé = planches de bois, beige / sable = briques de pierre,
+// gris = dalles de pierre (ou béton clair), couleurs vives = tôle peinte (conteneurs). 1 motif par mètre.
+function surfaceTexture(base, line) {
+  const S = 256, c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  const col = new THREE.Color().setHex(new THREE.Color(base).getHex(), THREE.LinearSRGBColorSpace), hsl = {};   // valeurs du canvas telles quelles
+  col.getHSL(hsl, THREE.LinearSRGBColorSpace);
+  const h = hsl.h * 360, s = hsl.s, l = hsl.l;
+  const shade = (k, a = 1) => { const x = col.clone().offsetHSL(0, 0, k); return `rgba(${x.r * 255 | 0},${x.g * 255 | 0},${x.b * 255 | 0},${a})`; };
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  g.fillStyle = shade(0); g.fillRect(0, 0, S, S);
+  const speckle = (n, r, k) => { for (let i = 0; i < n; i++) { g.fillStyle = shade(rnd(-k, k), rnd(0.15, 0.45)); g.beginPath(); g.arc(rnd(0, S), rnd(0, S), rnd(r * 0.4, r), 0, 6.3); g.fill(); } };
+  let kind;
+  if (s < 0.15) kind = l > 0.72 ? 'beton' : 'pierre';
+  else if (h >= 70 && h <= 170) kind = 'herbe';
+  else if (h >= 12 && h <= 50 && l < 0.42) kind = 'bois';
+  else if (h >= 12 && h <= 60 && s < 0.55) kind = 'brique';   // (les couleurs vives : conteneurs, grue → tôle)
+  else kind = 'tole';
+  if (kind === 'herbe') {
+    speckle(260, 9, 0.08);
+    g.lineWidth = 1.5;
+    for (let i = 0; i < 700; i++) {                    // des brins d'herbe
+      const x = rnd(0, S), y = rnd(0, S), L = rnd(4, 10);
+      g.strokeStyle = shade(rnd(-0.1, 0.12), 0.7);
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + rnd(-3, 3), y - L); g.stroke();
+    }
+  } else if (kind === 'bois') {
+    const n = 4, w = S / n;                            // 4 planches par mètre
+    for (let p = 0; p < n; p++) {
+      g.fillStyle = shade(rnd(-0.05, 0.05)); g.fillRect(p * w, 0, w, S);
+      for (let i = 0; i < 9; i++) {                    // le grain du bois
+        g.strokeStyle = shade(rnd(-0.12, -0.03), 0.5); g.lineWidth = rnd(0.8, 2);
+        const x0 = p * w + rnd(4, w - 4);
+        g.beginPath(); g.moveTo(x0, 0);
+        for (let y = 0; y <= S; y += 32) g.lineTo(x0 + Math.sin(y * 0.05 + i) * 2.5, y);
+        g.stroke();
+      }
+      if (Math.random() < 0.5) { g.fillStyle = shade(-0.15, 0.8); g.beginPath(); g.ellipse(p * w + w / 2, rnd(30, S - 30), 5, 8, 0, 0, 6.3); g.fill(); }   // un nœud
+      g.fillStyle = shade(-0.22); g.fillRect(p * w, 0, 3, S);                                          // la fente entre deux planches
+      g.fillStyle = shade(-0.25); [S * 0.12, S * 0.88].forEach(y => g.fillRect(p * w + w / 2 - 3, y, 6, 6));   // les clous
+    }
+  } else if (kind === 'brique' || kind === 'pierre') {
+    const rows = kind === 'brique' ? 6 : 3, bh = S / rows;
+    g.fillStyle = line && kind === 'brique' ? shade(-0.15) : shade(-0.2); g.fillRect(0, 0, S, S);   // le mortier
+    for (let r = 0; r < rows; r++) {
+      const cols = kind === 'brique' ? 3 : 2 + (r % 2), bw = S / cols, off = (r % 2) * bw / 2;
+      for (let k = -1; k <= cols; k++) {
+        const x = k * bw + off, m = kind === 'brique' ? 3 : 4;
+        g.fillStyle = shade(rnd(-0.07, 0.06));
+        g.fillRect(x + m, r * bh + m, bw - 2 * m, bh - 2 * m);
+        g.fillStyle = shade(0.06, 0.35); g.fillRect(x + m, r * bh + m, bw - 2 * m, 3);    // le haut de la pierre, éclairé
+      }
+    }
+    speckle(160, 3, 0.1);
+    if (kind === 'pierre') for (let i = 0; i < 4; i++) {   // quelques fissures
+      g.strokeStyle = shade(-0.25, 0.6); g.lineWidth = 1;
+      let x = rnd(0, S), y = rnd(0, S); g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 4; k++) { x += rnd(-18, 18); y += rnd(-18, 18); g.lineTo(x, y); }
+      g.stroke();
+    }
+  } else if (kind === 'beton') {
+    speckle(400, 2.5, 0.06);
+    g.strokeStyle = shade(-0.12); g.lineWidth = 3; g.strokeRect(1.5, 1.5, S - 3, S - 3);   // les joints des dalles
+  } else {                                             // tôle ondulée peinte
+    for (let x = 0; x < S; x += 16) {
+      const gr = g.createLinearGradient(x, 0, x + 16, 0);
+      gr.addColorStop(0, shade(-0.08)); gr.addColorStop(0.5, shade(0.07)); gr.addColorStop(1, shade(-0.08));
+      g.fillStyle = gr; g.fillRect(x, 0, 16, S);
+    }
+    for (let i = 0; i < 25; i++) {                     // la rouille et les rayures
+      g.fillStyle = `rgba(${rnd(90, 140) | 0},${rnd(45, 70) | 0},20,${rnd(0.15, 0.4)})`;
+      g.beginPath(); g.arc(rnd(0, S), rnd(0, S), rnd(2, 9), 0, 6.3); g.fill();
+    }
+    g.fillStyle = shade(-0.2); g.fillRect(0, 0, S, 4); g.fillRect(0, S - 4, S, 4);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return { tex, kind };
+}
+const SURFACE_ROUGH = { herbe: 1, bois: 0.85, brique: 0.95, pierre: 0.95, beton: 0.9, tole: 0.55 };
 // ---------- La carte : des blocs (voir level.js) ----------
 // Optimisation : tous les blocs d'une même couleur sont fusionnés en un seul objet (peu d'appels de dessin),
 // et le quadrillage fait 1 case par mètre sur chaque face, quelle que soit la taille du bloc.
@@ -136,7 +220,8 @@ for (const b of LEVEL) {
   solids.push(solidOf(b, THREE.Vector3));
 }
 byColor.forEach(({ color, line, geos }) => {
-  const mesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshStandardMaterial({ map: gridTexture(color, line, 1, 1), roughness: 0.9 }));
+  const { tex, kind } = surfaceTexture(color, line);
+  const mesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 1.5, roughness: SURFACE_ROUGH[kind], metalness: kind === 'tole' ? 0.25 : 0 }));
   mesh.matrixAutoUpdate = false;     // la carte ne bouge jamais
   mesh.castShadow = mesh.receiveShadow = true;
   scene.add(mesh);
@@ -244,7 +329,7 @@ const FOREARM_TWIST = 0.5;  // part de la rotation du poignet reprise par l'avan
 
 let avatar = null;            // le gorille du joueur
 let gorillaTemplate = null;   // une copie intacte du modèle, pour les autres joueurs
-new GLTFLoader().load('gorille.glb?v=24', gltf => {      // ?v= : le casque recharge le nouveau modèle
+new GLTFLoader().load('gorille.glb?v=25', gltf => {      // ?v= : le casque recharge le nouveau modèle
   gorillaTemplate = cloneModel(gltf.scene);
   buildDummy(cloneModel(gltf.scene));                 // une copie intacte pour le mannequin
   avatar = makeGorilla(gltf.scene, { hideHead: true, color: ME.color });
@@ -483,7 +568,8 @@ function poseCrawler(av, headPos, headQuat, hands) {
     const a = c.arm[side];
     if (!a.up || !a.fo || !a.ha) return;
     // les griffes vont vers l'avant de la manette (un peu vers le bas) ; la manette est à la base des doigts
-    const clawDir = new THREE.Vector3(0, 0, -1).applyQuaternion(gripQ || headQuat).addScaledVector(Y_AXIS, -0.35).normalize();
+    // (tout est relatif à la manette : la main tourne vers le haut, le bas, les côtés avec elle)
+    const clawDir = new THREE.Vector3(0, -0.35, -1).normalize().applyQuaternion(gripQ || headQuat);
     const target = ball.clone().addScaledVector(clawDir, -(a.knuckle || CLAW_REACH) * s);
     a.up.scale.setScalar(1); a.ha.scale.setScalar(1);
     a.up.updateWorldMatrix(true, false);
@@ -509,7 +595,7 @@ function poseCrawler(av, headPos, headQuat, hands) {
     aimBone(a.up, elbow.clone().sub(sh));
     aimBone(a.fo, wrist.sub(elbow));
     // la main : les doigts sortent ~40° au-dessus de l'os de la main, on la penche d'autant vers le bas
-    aimBone(a.ha, clawDir.clone().addScaledVector(Y_AXIS, -0.8));
+    aimBone(a.ha, new THREE.Vector3(0, -1.13, -0.94).normalize().applyQuaternion(gripQ || headQuat));
     // les griffes se ferment avec la gâchette…
     const t = f ? THREE.MathUtils.clamp(+f[0] || 0, 0, 1) : 0;
     a.chains.forEach(ch => ch.forEach(({ b }) => b.rotateX(-(0.1 + 0.55 * t))));
@@ -559,6 +645,7 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
     };
   };
   const av = { root, bones, rest, arm: { G: arm('G'), D: arm('D') }, size: 1, look: 'base', balls: [] };
+  av.skinState = skinState(root);
   // la boule d'épaule fait partie du torse : quand le bras part, elle reste (avec la plaie)
   root.updateMatrixWorld(true);
   ['G', 'D'].forEach(s => {
@@ -691,21 +778,127 @@ function myFingers(i) {
   return [val(0), val(1), thumb];
 }
 
-// les bras du gorille de Lisandro sont souples (la peau s'étire au coude, au poignet et aux doigts) :
-// chacun va sur l'os du haut du bras, pour disparaître ou partir avec lui
+// le gorille de Lisandro est souple (la peau s'étire aux épaules, coudes, poignets, doigts) : chaque peau va
+// sur un os (les bras sur le haut du bras, le corps sur le torse, le bas du corps sur les hanches)
 function attachArmSkins(root, bones) {
   root.updateMatrixWorld(true);
   const skins = [];
   root.traverse(o => { if (o.isSkinnedMesh) skins.push(o); });
-  skins.forEach(m => { const b = bones['BrasHaut_' + (/_D/.test(m.name) ? 'D' : 'G')]; if (b) b.attach(m); });
-}
-// une copie d'un bras : sa peau doit suivre les os de la copie (pas ceux du gorille)
-function rebindSkins(clone) {
-  clone.traverse(o => {
-    if (!o.isSkinnedMesh) return;
-    const sk = o.skeleton;
-    o.bind(new THREE.Skeleton(sk.bones.map(b => clone.getObjectByName(b.name) || b), sk.boneInverses), o.bindMatrix);
+  skins.forEach(m => {
+    const b = /^Bras_/.test(m.name) ? bones['BrasHaut_' + (/_D/.test(m.name) ? 'D' : 'G')]
+      : /Bassin/.test(m.name) ? (bones.Hips || bones.Torse) : bones.Torse;
+    if (b) b.attach(m);
   });
+}
+function skinState(root) { const skins = []; root.traverse(o => { if (o.isSkinnedMesh) skins.push(o); }); return { skins, stubs: [] }; }
+const _isIn = (o, root) => { for (let x = o; x; x = x.parent) if (x === root) return true; return false; };
+// une peau suit d'autres os ; ceux que lookup ne donne pas restent figés (dans leur pose de repos) par rapport à P
+function rebindSkin(mesh, lookup, P, pName) {
+  const sk = mesh.skeleton;
+  const iP = sk.bones.findIndex(b => b.name === pName);
+  if (iP < 0) return null;
+  const stubs = [];
+  const bones = sk.bones.map((b, k) => {
+    const nb = lookup(b);
+    if (nb) return nb;
+    const s = new THREE.Object3D();
+    new THREE.Matrix4().multiplyMatrices(sk.boneInverses[iP], sk.boneInverses[k].clone().invert()).decompose(s.position, s.quaternion, s.scale);
+    P.add(s); stubs.push(s);
+    return s;
+  });
+  mesh.bind(new THREE.Skeleton(bones, sk.boneInverses), mesh.bindMatrix);
+  return stubs;
+}
+// une copie d'un bras arraché : sa peau suit les os de la copie (le haut de l'épaule reste collé au bras)
+function rebindSkins(clone, pName) {
+  const list = [];
+  clone.traverse(o => { if (o.isSkinnedMesh) list.push(o); });
+  list.forEach(m => rebindSkin(m, b => (b.name ? clone.getObjectByName(b.name) : null) || null, clone, pName));
+}
+// bras arrachés : la peau de l'épaule ne suit plus le bras (ni celle du bras le corps)
+const ORIG_SKEL = new WeakMap();
+function refreshSkins(st, cut) {
+  if (!st) return;
+  st.stubs.forEach(s => s.parent?.remove(s)); st.stubs.length = 0;
+  st.skins.forEach(m => { if (!ORIG_SKEL.has(m)) ORIG_SKEL.set(m, m.skeleton); m.bind(ORIG_SKEL.get(m), m.bindMatrix); });
+  cut.forEach(a => st.skins.forEach(m => {
+    const inArm = _isIn(m, a.upper), P = inArm ? a.upper : a.upper.parent;
+    const s = rebindSkin(m, b => _isIn(b, a.upper) === inArm ? b : null, P, P.name);
+    if (s) st.stubs.push(...s);
+  }));
+}
+
+// ---------- Couper un gorille en deux (le monstre) ----------
+// Une main tient le corps, l'autre attrape le ventre, et on écarte les mains : le haut et le bas partent chacun de leur côté.
+const PULL_SPLIT = 0.5;                // m d'écart en plus entre les deux mains
+const halved = [];                     // { av, until } : gorilles coupés (cachés jusqu'à la réapparition)
+function splitPlayer(v, id, dir) {
+  const av = playerAv(v);
+  if (!av || !av.root.visible || !gorillaTemplate) return null;
+  const s = av.size || 1;
+  av.root.updateMatrixWorld(true);
+  const src = {};
+  av.root.traverse(o => { if (o.isBone) src[o.name] = o; });
+  const d = dir ? new THREE.Vector3().fromArray(dir) : new THREE.Vector3(1, 0, 0);
+  d.y = 0; if (d.lengthSq() < 1e-6) d.set(1, 0, 0); d.normalize();
+  const made = [];
+  [['u', av.bones.Torse, 0.28], ['l', av.bones.Hips || av.bones.Torse, 0.24]].forEach(([part, bone, r]) => {
+    const g = cloneModel(gorillaTemplate);
+    g.traverse(o => {
+      if (o.isBone && src[o.name]) { o.position.copy(src[o.name].position); o.quaternion.copy(src[o.name].quaternion); o.scale.copy(src[o.name].scale); }
+      if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; const low = /Bassin/.test(o.name); o.visible = part === 'l' ? low : !low; }
+    });
+    if (part === 'u') {                // ce qu'il avait déjà perdu reste perdu
+      if (!av.bones.Tete.visible) g.getObjectByName('Tete')?.traverse(o => { if (o.isMesh) o.visible = false; });
+      ['G', 'D'].forEach(sd => { if (!av.arm[sd].upper.visible) g.traverse(o => { if (o.isMesh && o.name === 'Bras_' + sd) o.visible = false; }); });
+    }
+    g.position.copy(av.root.position); g.quaternion.copy(av.root.quaternion); g.scale.copy(av.root.scale);
+    tintGorilla(g, av.color || '#ffffff', 0.45);
+    const c = bone.getWorldPosition(new THREE.Vector3());
+    if (part === 'l') c.y -= 0.12 * s;
+    const root = new THREE.Group();
+    root.position.copy(c);
+    scene.add(root, g);
+    root.updateMatrixWorld(true); g.updateMatrixWorld(true);
+    root.attach(g);
+    const prop = createProp(solids, [c.x, c.y, c.z], 0, { ...PROP_CFG, RIGHTING: 0, BALLS: [[0, 0, 0, r * s]] });
+    prop.vel.copy(d).multiplyScalar(part === 'u' ? 2.2 : -2.2).add(new THREE.Vector3(0, part === 'u' ? 2 : 1, 0));
+    // la plaie : là où il a été coupé (au-dessus des hanches)
+    const hips = g.getObjectByName('Hips');
+    if (hips) {
+      const up = new THREE.Vector3(0, part === 'u' ? -1 : 1, 0);
+      addWound(hips, new THREE.Vector3(0, 0.03, 0), up, 0.3, skinOf(g));
+      addBleeder(hips, new THREE.Vector3(0, 0.03, 0), 7, 26, up);
+    }
+    const e = { id: id + '-' + part, prop, root, drop: 0, junk: true, born: performance.now() };
+    things.push(e);
+    placeThing(e);
+    made.push(e);
+  });
+  const mid = av.bones.Torse.getWorldPosition(new THREE.Vector3());
+  av.root.visible = false;
+  halved.push({ av, until: performance.now() + RESPAWN_DELAY + 300 });
+  bloodBurst(mid, 160);
+  ripSound(mid);
+  if (v === net.myId) loseMyHead();
+  return made;
+}
+function pullSplit(i, h, now) {
+  const av = playerAv(h.v);
+  if (!av || !av.root.visible) { held[i] = null; return; }
+  const pull = handMeshes[i].position.clone().sub(handMeshes[1 - i].position).sub(h.start);
+  if (!holdsBody(i, h.v)) { if (pull.length() > 0.1) rumble(i, 0.15); return; }
+  const k = Math.min(1, pull.length() / PULL_SPLIT);
+  rumble(i, 0.1 + 0.9 * k * k);        // vibre de plus en plus fort
+  if (k < 1) return;
+  const dir = r3(handMeshes[i].position.clone().sub(handMeshes[1 - i].position));
+  const id = 'split-' + (net.myId || 'solo') + '-' + (++headCount);
+  if (!splitPlayer(h.v, id, dir)) { held[i] = null; return; }
+  bloodyHand(i); bloodyHand(1 - i);
+  popFeedback(i, false);
+  net.send({ t: 'split', v: h.v, id, d: dir });
+  held[i] = null;
+  if (held[1 - i] && held[1 - i].type === 'body') held[1 - i] = null;   // les morceaux retombent
 }
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 const Y_AXIS = new THREE.Vector3(0, 1, 0), X_AXIS = new THREE.Vector3(1, 0, 0);
@@ -851,7 +1044,8 @@ const ARM_LEN = ARM_CFG.BALLS[ARM_CFG.BALLS.length - 1][1];   // épaule → cen
 const RIP_EXTRA = 0.3;              // l'épaule s'ouvre de ça avant que le bras s'arrache (m)
 const EP_R = 0.1;                   // rayon de la boule d'épaule (m, gorille normal) : la déchirure se voit au-delà
 let dummyRoot = null;
-let dummyTete = null;                // l'os de la tête du mannequin (pour la décapitation)
+let dummyTete = null;
+let dummySkin = null;                 // les peaux du mannequin (pour ses bras arrachés)                // l'os de la tête du mannequin (pour la décapitation)
 const dummyArms = {};             // G et D : os, longueurs, pose debout, encore attaché ou pas
 const things = [{ id: 'dummy', prop: dummy, root: null, drop: FOOT }];   // tout ce qu'on attrape et lance
 
@@ -873,6 +1067,7 @@ function buildDummy(root) {
   });
   if (!bones.BrasHaut_G) return;
   attachArmSkins(root, bones);
+  dummySkin = skinState(root);
   root.updateMatrixWorld(true);        // en T-pose, à l'origine, sans rotation
   const R = HAND_RADIUS / AVATAR_SCALE;
   ['G', 'D'].forEach(s => {
@@ -1435,6 +1630,7 @@ function ripArm(a, target) {
   scene.add(root);
   const e = { id: 'arm-' + a.side, prop, root, drop: 0, arm: a, flop: makeFlop([a.fore, a.hand]) };
   things.push(e);
+  refreshSkins(dummySkin, Object.values(dummyArms).filter(x => !x.attached));
   placeThing(e);
   // les plaies : sur l'épaule (chair, os, peau déchirée) et en haut du bras arraché
   const skin = skinOf(a.upperMesh) || skinOf(a.torso);
@@ -1463,6 +1659,7 @@ function restoreArm(a) {
   a.torso.add(a.upper);
   a.upper.position.copy(a.upperPos);
   a.attached = true;
+  refreshSkins(dummySkin, Object.values(dummyArms).filter(x => !x.attached));
   restArm(a);                                            // pose debout, matrices à jour
 }
 
@@ -1498,19 +1695,28 @@ function grabThing(i, e) {
   };
   e.prop.held = true;
 }
+// en monstre, toute la main attrape (de la base des doigts jusqu'au bout des griffes) : une grosse boule au milieu
+function grabCenter(i) {
+  const hp = handMeshes[i].position;
+  const c = avatar && avatar.crawlerOn && avatar.crawler;
+  const tip = c && c.bones['FingerMid3' + (handedness[i] === 'right' ? 'R' : 'L')];
+  if (!tip) return { p: hp, extra: 0 };
+  const t = tip.getWorldPosition(new THREE.Vector3());
+  return { p: hp.clone().lerp(t, 0.5), extra: t.distanceTo(hp) / 2 };
+}
 function tryGrab(i) {
   if (held[i]) releaseGrab(i);
-  if (deadUntil || myArmGone(i)) return false;   // mort ou bras arraché : on ne peut rien attraper
+  if (deadUntil || myArmGone(i) || performance.now() < stunUntil) return false;   // mort, bras arraché ou sonné : on ne peut rien attraper
   if (ME.look === 'big' && !monsterAsleep() && tryGrabHead(i)) return true;   // le grand gorille rouge attrape les têtes (pas pendant son réveil)
-  const hp = handMeshes[i].position;
+  const { p: hp, extra } = grabCenter(i);
   if (ME.look === 'big') {             // il peut aussi tenir un autre joueur par le corps (pour lui arracher la tête)
     for (const [id, r] of remotes) {
       if (isMonster(id)) continue;     // pas un autre monstre
       const c = r.av.bones.Torse.getWorldPosition(new THREE.Vector3());
-      if (c.distanceTo(hp) - 0.25 * r.av.size <= HAND_RADIUS * playerSize + GRAB_REACH) { held[i] = bodyHold(i, id); return true; }
+      if (c.distanceTo(hp) - 0.25 * r.av.size <= HAND_RADIUS * playerSize + GRAB_REACH + extra) { held[i] = bodyHold(i, id); return true; }
     }
   }
-  let best = null, bestD = HAND_RADIUS * playerSize + GRAB_REACH;
+  let best = null, bestD = HAND_RADIUS * playerSize + GRAB_REACH + extra;
   for (const e of things) { const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
   if (dummyRoot) {
     dummyRoot.updateMatrixWorld(true);
@@ -1546,7 +1752,7 @@ function releaseGrab(i) {
   if (h.type === 'head') unstretchHead(victimTete(h.v));   // la tête reprend sa place
   removeTear(h.tear);                                      // la chair qui s'étirait se remet en place
   if (h.type === 'body') throwBody(h);                     // je lâche un joueur : il part avec l'élan de ma main
-  if (h.type === 'head' || h.type === 'body' || h.type === 'parm') return;   // lâché avant d'avoir arraché : rien ne se passe
+  if (h.type === 'head' || h.type === 'body' || h.type === 'parm' || h.type === 'split') return;   // lâché avant d'avoir arraché : rien ne se passe
   if (h.type === 'arm') { clearTear(h.a); if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
   if (h.trail.length >= 2) {
@@ -1578,6 +1784,7 @@ function updatePulls(now) {
   held.forEach((h, i) => {
     if (h && h.type === 'head') { pullHead(i, h, now); return; }
     if (h && h.type === 'parm') { pullPlayerArm(i, h, now); return; }
+    if (h && h.type === 'split') { pullSplit(i, h, now); return; }
     if (!h || h.type !== 'arm') return;
     if (!h.a.attached) { held[i] = null; return; }
     const target = handMeshes[i].position.clone().add(h.off);
@@ -1628,7 +1835,8 @@ function tryGrabHead(i) {
   remotes.forEach((r, id) => { if (!isMonster(id)) cands.push(id); });   // les monstres ne se tuent pas entre eux
   // la tête OU le corps (pour un autre joueur), selon ce qui est le plus près de la main ;
   // si l'autre main tient déjà sa tête, celle-ci prend forcément le corps (et inversement)
-  const reach = HAND_RADIUS * playerSize + GRAB_REACH;
+  const { p: gc, extra } = grabCenter(i);
+  const reach = HAND_RADIUS * playerSize + GRAB_REACH + extra;
   const o = held[1 - i];
   let best = null, bestD = Infinity;
   for (const v of cands) {
@@ -1638,17 +1846,22 @@ function tryGrabHead(i) {
     const otherBody = holdsBody(i, v);
     const rm = remotes.get(v);
     const { c, r } = headInfo(t);
-    const dHead = c.distanceTo(hp) - r;
+    const dHead = c.distanceTo(gc) - r;
     // ses bras (pour un autre joueur)
     let dArm = Infinity, armSide = null;
-    if (rm && !rm.av.crawlerOn) for (const sd of ['G', 'D']) { const dA = playerArmDistance(rm.av, sd, hp); if (dA < dArm) { dArm = dA; armSide = sd; } }
+    if (rm && !rm.av.crawlerOn) for (const sd of ['G', 'D']) { const dA = playerArmDistance(rm.av, sd, gc); if (dA < dArm) { dArm = dA; armSide = sd; } }
     if (otherBody) {
       if (dHead <= reach && dHead < bestD) { best = { type: 'head', v }; bestD = dHead; }
       if (dArm <= reach && dArm < bestD) { best = { type: 'parm', v, side: armSide }; bestD = dArm; }
+      if (rm) {                         // le ventre : pour le couper en deux
+        const tb = rm.av.bones.Torse.getWorldPosition(new THREE.Vector3()), hb = (rm.av.bones.Hips || rm.av.bones.Torse).getWorldPosition(new THREE.Vector3());
+        const dB = Math.min(tb.distanceTo(gc), hb.distanceTo(gc)) - 0.3 * rm.av.size;
+        if (dB <= reach && dB < bestD) { best = { type: 'split', v }; bestD = dB; }
+      }
     } else if (rm) {
       // sans tenir le corps, toucher la tête ou un bras attrape le corps
       const tb = rm.av.bones.Torse.getWorldPosition(new THREE.Vector3());
-      const d = Math.min(tb.distanceTo(hp) - 0.25 * rm.av.size, dHead, dArm);
+      const d = Math.min(tb.distanceTo(gc) - 0.25 * rm.av.size, dHead, dArm);
       if (d <= reach && d < bestD) { best = { type: 'body', v }; bestD = d; }
     }
     // (le mannequin sans corps tenu : c'est l'attrape normale, plus bas, qui prend le corps)
@@ -1658,6 +1871,7 @@ function tryGrabHead(i) {
   const start = hp.clone().sub(handMeshes[1 - i].position);
   held[i] = best.type === 'head' ? { type: 'head', v: best.v, start }
     : best.type === 'parm' ? { type: 'parm', v: best.v, side: best.side, start }
+    : best.type === 'split' ? { type: 'split', v: best.v, start }
     : bodyHold(i, best.v);
   return true;
 }
@@ -1690,6 +1904,10 @@ function throwBody(h) {
   net.send({ t: 'throw', v: h.v, vel: r3(vel) });
 }
 function applyCarry(S, dt) {
+  if (performance.now() < stunUntil) {   // sonné : je ne bouge plus (les mains lâchent)
+    S.velocity.x = 0; S.velocity.z = 0; if (S.velocity.y > 0) S.velocity.y = 0;
+    S.hands.forEach(h => { h.anchored = false; });
+  }
   if (pendingThrow) {                  // lancé ! les mains lâchent tout
     S.velocity.copy(pendingThrow); S.grounded = false;
     S.hands.forEach(h => { h.anchored = false; });
@@ -1787,7 +2005,7 @@ function ripPlayerArm(v, side, id) {
     if (o !== clone && o.isBone) o.quaternion.identity();
     if (o.isGroup && !o.isBone) o.scale.set(1, 1, 1);   // pas d'étirement
   });
-  rebindSkins(clone);
+  rebindSkins(clone, a.upper.name);
   const cf = clone.getObjectByName(a.fore.name), ch = clone.getObjectByName(a.hand.name);
   if (cf) cf.position.copy(a.foreRest);
   if (ch) ch.position.copy(a.handRest);
@@ -1806,6 +2024,7 @@ function ripPlayerArm(v, side, id) {
   const wound = addWound(a.upper.parent, wp, tdir, 0.15, skin);
   addWound(clone, new THREE.Vector3(0, 0.01, 0), new THREE.Vector3(0, -1, 0), 0.14, skin);
   armless.push({ av, a, side, me: v === net.myId, until: performance.now() + ARM_REGROW, wound });
+  refreshSkins(av.skinState, armless.filter(x => x.av === av).map(x => x.a));
   const e = { id, prop, root, drop: 0, junk: true, born: performance.now(), flop: makeFlop([cf, ch]) };
   things.push(e);
   placeThing(e);
@@ -1866,7 +2085,12 @@ function pullPlayerArm(i, h, now) {
 }
 function updateArmless() {
   const now = performance.now();
-  for (let k = armless.length - 1; k >= 0; k--) if (now > armless[k].until) { armless[k].a.upper.visible = true; removeWound(armless[k].wound); armless.splice(k, 1); }
+  for (let k = armless.length - 1; k >= 0; k--) if (now > armless[k].until) {
+    const av = armless[k].av;
+    armless[k].a.upper.visible = true; removeWound(armless[k].wound); armless.splice(k, 1);
+    refreshSkins(av.skinState, armless.filter(x => x.av === av).map(x => x.a));
+  }
+  for (let k = halved.length - 1; k >= 0; k--) if (now > halved[k].until) { const av = halved[k].av; av.root.visible = !av.crawlerOn; halved.splice(k, 1); }
 }
 // l'autre main (pas la main i) tient-elle le corps de la victime ?
 function holdsBody(i, v) {
@@ -2097,7 +2321,7 @@ function onNet(m) {
     if (r.av.look !== lk) setLook(r.av, lk, String(r.color || '#ffffff'));
     r.pull = m.pull && /^[GD]$/.test(m.pull.s) && Array.isArray(m.pull.t) ? m.pull : null;
     // il me porte ?
-    if (m.carry && m.carry.v === net.myId && Array.isArray(m.carry.t) && !deadUntil) carriedBy = { from, t: V(m.carry.t), at: performance.now() };
+    if (m.carry && m.carry.v === net.myId && Array.isArray(m.carry.t) && !deadUntil && performance.now() > escapedUntil) carriedBy = { from, t: V(m.carry.t), at: performance.now() };
     else if (carriedBy && carriedBy.from === from) carriedBy = null;          // il m'a lâché : je garde l'élan
     for (const hp of Array.isArray(m.hold) ? m.hold : []) {
       const e = ensureRipped(hp.id, hp);
@@ -2138,6 +2362,16 @@ function onNet(m) {
     remoteHolder.set(e.id, from);
     e.net = m;
     if (m.v === net.myId) loseMyHead();
+  } else if (m.t === 'escape') {
+    // le gorille que je tenais s'est débattu : je le lâche et je suis sonné
+    if (m.v !== net.myId) return;
+    for (let i = 0; i < 2; i++) if (held[i] && held[i].type === 'body' && held[i].v === from) held[i] = null;
+    stunUntil = performance.now() + STUN_MS;
+    buzz(1, STUN_MS);
+  } else if (m.t === 'split') {
+    // quelqu'un a coupé un gorille en deux (peut-être moi !)
+    if (typeof m.id !== 'string' || !/^split-/.test(m.id) || findThing(m.id + '-u') || !Array.isArray(m.d)) return;
+    splitPlayer(m.v, m.id, m.d);
   } else if (m.t === 'parm') {
     // quelqu'un a arraché le bras d'un joueur (peut-être le mien !)
     if (typeof m.id !== 'string' || !/^parm-/.test(m.id) || findThing(m.id) || !/^[GD]$/.test(m.s) || !Array.isArray(m.p)) return;
@@ -2634,6 +2868,8 @@ toastMesh.visible = false;
 camera.add(toastMesh);
 let toastUntil = 0, toastLen = 1;
 function toast(text, color = '#fff', ms = 2000) {
+  // plus d'annonces, sauf celles qui disent que tu es (ou deviens) le monstre
+  if (!/TU ES (LE |UN DES 2 )?(MONSTRE|SHAPESHIFTER)|EN MONSTRE|^MONSTRE !/.test(text)) return;
   const g = toastCanvas.getContext('2d');
   g.clearRect(0, 0, 1024, 128);
   g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, 14, 1024, 100);
@@ -2887,6 +3123,41 @@ function updateVoice() {
   });
 }
 
+// ---------- Se débattre : le monstre m'a attrapé ----------
+// Je tape le monstre 5 fois en 4 s (mes mains qui le frappent vite) : il me lâche et il est sonné 0,25 s.
+const STRUGGLE_HITS = 5, STRUGGLE_TIME = 4000, STUN_MS = 250;
+let struggleHits = [], escapedUntil = 0, stunUntil = 0;
+const strHand = [null, null], strTouch = [false, false];
+function updateStruggle(dt) {
+  const now = performance.now();
+  const r = carriedBy ? remotes.get(carriedBy.from) : null;
+  if (!r) { struggleHits = []; strHand[0] = strHand[1] = null; return; }
+  const s = r.av.size || 1, c = r.av.crawlerOn && r.av.crawler;
+  // ce qu'on peut taper : sa tête, son corps, ses épaules
+  const pts = [r.head];
+  if (c) ['Head', 'Chest', 'Spine', 'Hips'].forEach(n => { if (c.bones[n]) pts.push(c.bones[n].getWorldPosition(new THREE.Vector3())); });
+  else pts.push(r.av.bones.Torse.getWorldPosition(new THREE.Vector3()));
+  for (let i = 0; i < 2; i++) {
+    const p = handMeshes[i].position;
+    const speed = strHand[i] && dt > 0 ? p.distanceTo(strHand[i]) / dt : 0;
+    strHand[i] = p.clone();
+    const touch = pts.some(q => q.distanceTo(p) < 0.45 * s);
+    if (touch && !strTouch[i] && speed > 1.2) {           // un coup !
+      struggleHits.push(now);
+      try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.6, 60); } catch (e) { }
+      squishSound(p);
+    }
+    strTouch[i] = touch;
+  }
+  struggleHits = struggleHits.filter(t => now - t < STRUGGLE_TIME);
+  if (struggleHits.length >= STRUGGLE_HITS) {             // libre !
+    net.send({ t: 'escape', v: carriedBy.from });
+    escapedUntil = now + 1200;                             // (le temps qu'il reçoive le message)
+    carriedBy = null; struggleHits = [];
+    buzz(0.8, 150);
+  }
+}
+
 function updateTag(now, dt) {
   checkAButton();
   watchShapeshifter();
@@ -2894,6 +3165,7 @@ function updateTag(now, dt) {
   monsterEvents(now);
   updateTimer(now);
   updateVoice();
+  updateStruggle(dt);
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -3304,7 +3576,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 41;
+const GAME_VERSION = 45;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -3479,7 +3751,7 @@ else if (ROOM_PARAM && /^[0-9A-Za-z]{1,6}$/.test(ROOM_PARAM)) joinRoom(ROOM_PARA
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
 const DEMO = new URLSearchParams(location.search).has('demo');
-if (DEMO) window.dbg = { THREE, renderer, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, addMouth, get avatar() { return avatar; } };
+if (DEMO) window.dbg = { THREE, renderer, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, addMouth, splitPlayer, get avatar() { return avatar; } };
 const demoCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 100);
 const _e = new THREE.Euler();
 function demoPose(t) {

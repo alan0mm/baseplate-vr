@@ -19,8 +19,8 @@ add(-5, 1.5, -5, 0.4, 3, 6, WALL);                 // mur à gauche
 add(3, 0.4, -4, 0.8, 0.8, 0.8, BOX);               // caisses
 add(4, 0.4, -4, 0.8, 0.8, 0.8, BOX);
 add(3.5, 1.2, -4, 0.8, 0.8, 0.8, BOX);
-for (let i = 0; i < 6; i++) { const h = 0.5 * (i + 1); add(7, h / 2, -2 - i * 0.8, 2, h, 0.8, STEP); } // escalier
-add(7, 3.25, -8, 4, 0.5, 3, PLAT);                 // plateforme en haut de l'escalier
+// (l'escalier et sa plateforme ont été retirés)
+
 add(-6, 2.5, 4, 0.6, 5, 0.6, WALL);                // piliers pour grimper
 add(-4, 2.5, 6, 0.6, 5, 0.6, WALL);
 add(-5, 5.15, 5, 3, 0.3, 3, PLAT);                 // plateforme sur les piliers
