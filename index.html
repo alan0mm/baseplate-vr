@@ -833,7 +833,14 @@ function refreshSkins(st, cut) {
 const PULL_SPLIT = 0.5;                // m d'écart en plus entre les deux mains
 const halved = [];                     // { av, until } : gorilles coupés (cachés jusqu'à la réapparition)
 function splitPlayer(v, id, dir) {
-  const av = playerAv(v);
+  // le gorille à couper : un joueur, ou le mannequin du lobby (v = 'dummy')
+  let av;
+  if (v === 'dummy') {
+    if (!dummyRoot || !dummyRoot.visible || !dummyBones) return null;
+    av = { root: dummyRoot, bones: dummyBones, size: 1, color: null, dummy: true,
+      arm: { G: { upper: { visible: !!dummyArms.G?.attached } }, D: { upper: { visible: !!dummyArms.D?.attached } } } };
+    if (dummyTete && !dummyTete.visible) av.bones = { ...dummyBones, Tete: { visible: false } };
+  } else av = playerAv(v);
   if (!av || !av.root.visible || !gorillaTemplate) return null;
   const s = av.size || 1;
   av.root.updateMatrixWorld(true);
@@ -853,7 +860,7 @@ function splitPlayer(v, id, dir) {
       ['G', 'D'].forEach(sd => { if (!av.arm[sd].upper.visible) g.traverse(o => { if (o.isMesh && o.name === 'Bras_' + sd) o.visible = false; }); });
     }
     g.position.copy(av.root.position); g.quaternion.copy(av.root.quaternion); g.scale.copy(av.root.scale);
-    tintGorilla(g, av.color || '#ffffff', 0.45);
+    if (av.color) tintGorilla(g, av.color, 0.45);
     const c = bone.getWorldPosition(new THREE.Vector3());
     if (part === 'l') c.y -= 0.12 * s;
     const root = new THREE.Group();
@@ -877,15 +884,19 @@ function splitPlayer(v, id, dir) {
   });
   const mid = av.bones.Torse.getWorldPosition(new THREE.Vector3());
   av.root.visible = false;
-  halved.push({ av, until: performance.now() + RESPAWN_DELAY + 300 });
+  if (av.dummy) {                      // le mannequin réapparaît entier un peu plus tard (personne ne le tient plus)
+    dummyRespawnAt = performance.now() + RESPAWN_DELAY;
+    for (let k = 0; k < 2; k++) if (held[k] && held[k].type === 'prop' && held[k].e === things[0]) held[k] = null;
+    dummy.held = false;
+  } else halved.push({ av, until: performance.now() + RESPAWN_DELAY + 300 });
   bloodBurst(mid, 160);
   ripSound(mid);
   if (v === net.myId) loseMyHead();
   return made;
 }
 function pullSplit(i, h, now) {
-  const av = playerAv(h.v);
-  if (!av || !av.root.visible) { held[i] = null; return; }
+  const alive = h.v === 'dummy' ? !!(dummyRoot && dummyRoot.visible) : !!playerAv(h.v)?.root.visible;
+  if (!alive) { held[i] = null; return; }
   const pull = handMeshes[i].position.clone().sub(handMeshes[1 - i].position).sub(h.start);
   if (!holdsBody(i, h.v)) { if (pull.length() > 0.1) rumble(i, 0.15); return; }
   const k = Math.min(1, pull.length() / PULL_SPLIT);
@@ -1045,6 +1056,7 @@ const RIP_EXTRA = 0.3;              // l'épaule s'ouvre de ça avant que le bra
 const EP_R = 0.1;                   // rayon de la boule d'épaule (m, gorille normal) : la déchirure se voit au-delà
 let dummyRoot = null;
 let dummyTete = null;
+let dummyBones = null;                // les os du mannequin (pour le couper en deux)
 let dummySkin = null;                 // les peaux du mannequin (pour ses bras arrachés)                // l'os de la tête du mannequin (pour la décapitation)
 const dummyArms = {};             // G et D : os, longueurs, pose debout, encore attaché ou pas
 const things = [{ id: 'dummy', prop: dummy, root: null, drop: FOOT }];   // tout ce qu'on attrape et lance
@@ -1112,6 +1124,7 @@ function buildDummy(root) {
   scene.add(root);
   dummyRoot = root;
   dummyTete = bones.Tete || null;
+  dummyBones = bones;
   things[0].root = root;
 }
 
@@ -1717,7 +1730,7 @@ function tryGrab(i) {
     }
   }
   let best = null, bestD = HAND_RADIUS * playerSize + GRAB_REACH + extra;
-  for (const e of things) { const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
+  for (const e of things) { if (e === things[0] && dummyRoot && !dummyRoot.visible) continue; const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
   if (dummyRoot) {
     dummyRoot.updateMatrixWorld(true);
     // un bras ne s'attrape que si l'autre main tient déjà le corps ; sinon, toucher le bras attrape le corps
@@ -1831,7 +1844,7 @@ function victimTete(v) {
 function tryGrabHead(i) {
   const hp = handMeshes[i].position;
   const cands = [];
-  if (dummyRoot && dummyTete) cands.push('dummy');
+  if (dummyRoot && dummyRoot.visible && dummyTete) cands.push('dummy');
   remotes.forEach((r, id) => { if (!isMonster(id)) cands.push(id); });   // les monstres ne se tuent pas entre eux
   // la tête OU le corps (pour un autre joueur), selon ce qui est le plus près de la main ;
   // si l'autre main tient déjà sa tête, celle-ci prend forcément le corps (et inversement)
@@ -1853,9 +1866,10 @@ function tryGrabHead(i) {
     if (otherBody) {
       if (dHead <= reach && dHead < bestD) { best = { type: 'head', v }; bestD = dHead; }
       if (dArm <= reach && dArm < bestD) { best = { type: 'parm', v, side: armSide }; bestD = dArm; }
-      if (rm) {                         // le ventre : pour le couper en deux
-        const tb = rm.av.bones.Torse.getWorldPosition(new THREE.Vector3()), hb = (rm.av.bones.Hips || rm.av.bones.Torse).getWorldPosition(new THREE.Vector3());
-        const dB = Math.min(tb.distanceTo(gc), hb.distanceTo(gc)) - 0.3 * rm.av.size;
+      const sb = rm ? rm.av.bones : v === 'dummy' ? dummyBones : null;
+      if (sb) {                         // le ventre : pour le couper en deux (un joueur ou le mannequin)
+        const tb = sb.Torse.getWorldPosition(new THREE.Vector3()), hb = (sb.Hips || sb.Torse).getWorldPosition(new THREE.Vector3());
+        const dB = Math.min(tb.distanceTo(gc), hb.distanceTo(gc)) - 0.3 * (rm ? rm.av.size : 1);
         if (dB <= reach && dB < bestD) { best = { type: 'split', v }; bestD = dB; }
       }
     } else if (rm) {
@@ -2116,6 +2130,7 @@ function loseMyHead() {                // c'est moi qui me fais décapiter
   [0, 1].forEach(i => { held[i] = null; try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 300); } catch (e) { } });
 }
 function respawnDummy() {
+  if (dummyRoot) dummyRoot.visible = true;          // (s'il avait été coupé en deux)
   Object.values(dummyArms).forEach(a => { dropLocalArm(a); restoreArm(a); });
   dropLocal(things[0]);
   remoteHolder.delete('dummy');
@@ -3576,7 +3591,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 45;
+const GAME_VERSION = 46;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
