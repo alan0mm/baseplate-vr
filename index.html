@@ -244,7 +244,7 @@ const FOREARM_TWIST = 0.5;  // part de la rotation du poignet reprise par l'avan
 
 let avatar = null;            // le gorille du joueur
 let gorillaTemplate = null;   // une copie intacte du modèle, pour les autres joueurs
-new GLTFLoader().load('gorille.glb?v=23', gltf => {      // ?v= : le casque recharge le nouveau modèle
+new GLTFLoader().load('gorille.glb?v=24', gltf => {      // ?v= : le casque recharge le nouveau modèle
   gorillaTemplate = cloneModel(gltf.scene);
   buildDummy(cloneModel(gltf.scene));                 // une copie intacte pour le mannequin
   avatar = makeGorilla(gltf.scene, { hideHead: true, color: ME.color });
@@ -471,7 +471,6 @@ function poseCrawler(av, headPos, headQuat, hands) {
   c.root.position.copy(headPos).sub(CRAWLER_EYES.clone().multiplyScalar(s).applyQuaternion(c.root.quaternion));
   c.root.updateMatrixWorld(true);
 
-  poseTail(c, s);                                         // la queue pend et ballotte
 
   // le cou et la tête suivent le regard (en haut / en bas), en rattrapant la bascule du corps
   const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(look.y, -1, 1)) + bend, -1.1, 1.2);
@@ -514,17 +513,6 @@ function poseCrawler(av, headPos, headQuat, hands) {
     // les griffes se ferment avec la gâchette…
     const t = f ? THREE.MathUtils.clamp(+f[0] || 0, 0, 1) : 0;
     a.chains.forEach(ch => ch.forEach(({ b }) => b.rotateX(-(0.1 + 0.55 * t))));
-    // …mais ne passent ni dans le sol ni dans les murs : un os de doigt qui rentre dans un bloc se relève
-    const near = solidsNear(ball, 2 * s);
-    if (near.length) a.chains.forEach(ch => ch.forEach(({ b, len }, j) => {
-      for (let tries = 0; tries < 6; tries++) {
-        b.updateWorldMatrix(true, false);
-        const tip = boneEnd(b, len, s);
-        if (!insideAny(near, tip, 0.01)) break;
-        b.rotateX(0.25);
-      }
-      b.updateWorldMatrix(false, true);
-    }));
   });
   c.root.updateMatrixWorld(true);
 }
@@ -547,6 +535,7 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
   if (color) tintGorilla(root, color);
   // en vue à la 1re personne on cache la tête (la caméra serait dedans)
   if (hideHead) bones.Tete.traverse(o => { if (o.isMesh) o.visible = false; });
+  attachArmSkins(root, bones);
   const rest = new Map();
   Object.values(bones).forEach(b => rest.set(b, b.quaternion.clone()));
 
@@ -606,8 +595,8 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
     const bLong = new THREE.Vector3(0, 1, 0);
     const bFlat = new THREE.Vector3(0, -1, 0).applyQuaternion(toLocal);   // la paume regarde le sol (main de gorille à plat)
     bFlat.addScaledVector(bLong, -bFlat.dot(bLong)).normalize();
-    const gLong = WRIST_DIR.clone().negate();
-    const gFlat = new THREE.Vector3(0, -1, -1).normalize();   // la paume regarde vers le bas et l'avant (perpendiculaire à gLong)
+    const gLong = new THREE.Vector3(0, -1, -1).normalize();   // les doigts : main penchée de 90° vers l'avant
+    const gFlat = new THREE.Vector3(0, -1, 1).normalize();    // la paume (perpendiculaire à gLong)
     const mB = new THREE.Matrix4().makeBasis(bLong, bFlat, new THREE.Vector3().crossVectors(bLong, bFlat));
     const mG = new THREE.Matrix4().makeBasis(gLong, gFlat, new THREE.Vector3().crossVectors(gLong, gFlat));
     a.toGrip = new THREE.Quaternion().setFromRotationMatrix(mG.multiply(mB.transpose())); // os → manette
@@ -664,45 +653,60 @@ function updateMouths() {
 }
 
 // ---------- Doigts ----------
-// La gâchette plie les 4 doigts, le bouton A (main droite) ou X (main gauche) plie le pouce.
-// Pour chaque os de doigt on calcule une fois (en T-pose) l'axe qui le plie vers la paume.
-const FRONT = new THREE.Vector3(0, 0, 1);   // en T-pose, la paume regarde devant le gorille (+Z)
+// Chaque main du gorille a 3 doigts de 3 os : la gâchette plie le doigt du milieu, le grip le doigt du bout,
+// le bouton B (main droite) ou Y (main gauche) plie le pouce (le doigt intérieur).
+const DOWN = new THREE.Vector3(0, -1, 0);   // au repos, la paume regarde le sol
 function fingerRig(bones, s) {
-  if (!bones['Doigts1_' + s]) return null;
+  const k = s === 'G' ? 'L' : 'R';
+  if (!bones['DoigtMid1' + k]) return null;
   const wp = b => b.getWorldPosition(new THREE.Vector3());
-  const palm = bones['Main_' + s].localToWorld(new THREE.Vector3(0, HAND_RADIUS / AVATAR_SCALE, 0));
-  const curl = (b, toward) => {
-    const q = b.getWorldQuaternion(new THREE.Quaternion());
-    const along = Y_AXIS.clone().applyQuaternion(q);
-    const axis = new THREE.Vector3().crossVectors(along, toward).normalize();   // tourner « along » vers « toward »
-    return { b, axis: axis.applyQuaternion(q.invert()) };                      // dans le repère de l'os
-  };
-  const p1 = bones['Pouce1_' + s];
-  const toPalm = palm.clone().sub(wp(p1)).normalize();
-  return {
-    doigts: [curl(bones['Doigts1_' + s], FRONT), curl(bones['Doigts2_' + s], FRONT)],
-    pouce: [curl(p1, toPalm), curl(bones['Pouce2_' + s], toPalm)],
-  };
+  const list = [];
+  ['In', 'Mid', 'Out'].forEach(n => {
+    const ch = [1, 2, 3].map(j => bones['Doigt' + n + j + k]);
+    if (!ch.every(Boolean)) return;
+    // l'axe de pliage : sur le côté du doigt (le bout descend vers la paume)
+    const along = wp(ch[1]).sub(wp(ch[0])).normalize();
+    const side = new THREE.Vector3().crossVectors(along, DOWN).normalize();
+    ch.forEach(b => {
+      const q = b.getWorldQuaternion(new THREE.Quaternion()).invert();
+      list.push({ b, n, axis: side.clone().applyQuaternion(q).normalize() });
+    });
+  });
+  return list.length ? list : null;
 }
 const _qf = new THREE.Quaternion();
-// f = [gâchette 0..1, pouce 0..1]
+// f = [gâchette 0..1, grip 0..1, pouce 0..1]
 function poseFingers(a, f) {
   if (!a.fingers) return;
-  const t = f ? THREE.MathUtils.clamp(+f[0] || 0, 0, 1) : 0, p = f ? THREE.MathUtils.clamp(+f[1] || 0, 0, 1) : 0;
-  const d = 0.25 + 1.15 * t;           // un peu pliés au repos, en poing quand on serre
-  a.fingers.doigts.forEach(({ b, axis }) => b.quaternion.multiply(_qf.setFromAxisAngle(axis, d)));
-  const pa = [0.15 + 0.85 * p, 0.1 + 0.75 * p];
-  a.fingers.pouce.forEach(({ b, axis }, k) => b.quaternion.multiply(_qf.setFromAxisAngle(axis, pa[k])));
+  const v = j => f ? THREE.MathUtils.clamp(+f[j] || 0, 0, 1) : 0;
+  const amt = { Mid: v(0), Out: v(1), In: v(2) };
+  a.fingers.forEach(({ b, n, axis }) => b.quaternion.multiply(_qf.setFromAxisAngle(axis, 0.1 + 0.95 * amt[n])));
 }
 // ce que font mes doigts, d'après la manette i
 function myFingers(i) {
   const gp = inputSources[i]?.gamepad;
-  if (!gp || !gp.buttons) return [0, 0];
-  const trig = gp.buttons[0] ? gp.buttons[0].value : 0;
-  const ax = gp.buttons[4] ? (gp.buttons[4].pressed ? 1 : 0) : 0;   // A à droite, X à gauche
-  return [Math.round(trig * 20) / 20, ax];
+  if (!gp || !gp.buttons) return [0, 0, 0];
+  const val = j => gp.buttons[j] ? Math.round(gp.buttons[j].value * 20) / 20 : 0;
+  const thumb = gp.buttons[5] ? (gp.buttons[5].pressed ? 1 : 0) : 0;   // B à droite, Y à gauche
+  return [val(0), val(1), thumb];
 }
 
+// les bras du gorille de Lisandro sont souples (la peau s'étire au coude, au poignet et aux doigts) :
+// chacun va sur l'os du haut du bras, pour disparaître ou partir avec lui
+function attachArmSkins(root, bones) {
+  root.updateMatrixWorld(true);
+  const skins = [];
+  root.traverse(o => { if (o.isSkinnedMesh) skins.push(o); });
+  skins.forEach(m => { const b = bones['BrasHaut_' + (/_D/.test(m.name) ? 'D' : 'G')]; if (b) b.attach(m); });
+}
+// une copie d'un bras : sa peau doit suivre les os de la copie (pas ceux du gorille)
+function rebindSkins(clone) {
+  clone.traverse(o => {
+    if (!o.isSkinnedMesh) return;
+    const sk = o.skeleton;
+    o.bind(new THREE.Skeleton(sk.bones.map(b => clone.getObjectByName(b.name) || b), sk.boneInverses), o.bindMatrix);
+  });
+}
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
 const Y_AXIS = new THREE.Vector3(0, 1, 0), X_AXIS = new THREE.Vector3(1, 0, 0);
 
@@ -868,6 +872,7 @@ function buildDummy(root) {
     if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; }
   });
   if (!bones.BrasHaut_G) return;
+  attachArmSkins(root, bones);
   root.updateMatrixWorld(true);        // en T-pose, à l'origine, sans rotation
   const R = HAND_RADIUS / AVATAR_SCALE;
   ['G', 'D'].forEach(s => {
@@ -1782,6 +1787,7 @@ function ripPlayerArm(v, side, id) {
     if (o !== clone && o.isBone) o.quaternion.identity();
     if (o.isGroup && !o.isBone) o.scale.set(1, 1, 1);   // pas d'étirement
   });
+  rebindSkins(clone);
   const cf = clone.getObjectByName(a.fore.name), ch = clone.getObjectByName(a.hand.name);
   if (cf) cf.position.copy(a.foreRest);
   if (ch) ch.position.copy(a.handRest);
@@ -3298,7 +3304,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 37;
+const GAME_VERSION = 40;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
