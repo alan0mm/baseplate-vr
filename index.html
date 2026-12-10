@@ -29,9 +29,9 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=31';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=32';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=36'; // la carte, le mannequin, l'ordinateur, les portails
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=37'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
@@ -3591,7 +3591,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 46;
+const GAME_VERSION = 48;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);

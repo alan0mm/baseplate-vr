@@ -13,21 +13,40 @@ const slab = (x, top, z, sx, sz, c, th = 0.4) => add(x, top - th / 2, z, sx, th,
 // ---------- Le sol : 200 x 200 m (le dessus est à y = 0) ----------
 add(0, -0.5, 0, 200, 1, 200, ['#8f9499', '#7a7f84']);
 
-// ---------- Zone de départ (les obstacles d'origine) ----------
-add(0, 1.5, -8, 10, 3, 0.4, WALL);                 // grand mur devant
-add(-5, 1.5, -5, 0.4, 3, 6, WALL);                 // mur à gauche
-add(3, 0.4, -4, 0.8, 0.8, 0.8, BOX);               // caisses
-add(4, 0.4, -4, 0.8, 0.8, 0.8, BOX);
-add(3.5, 1.2, -4, 0.8, 0.8, 0.8, BOX);
-// (l'escalier et sa plateforme ont été retirés)
-
-add(-6, 2.5, 4, 0.6, 5, 0.6, WALL);                // piliers pour grimper
-add(-4, 2.5, 6, 0.6, 5, 0.6, WALL);
-add(-5, 5.15, 5, 3, 0.3, 3, PLAT);                 // plateforme sur les piliers
-add(0, 1.6, 8, 4, 0.4, 2, PLAT);                   // tunnel : un toit…
-add(-1.8, 0.7, 8, 0.4, 1.4, 2, WALL);              // …sur deux murs
-add(1.8, 0.7, 8, 0.4, 1.4, 2, WALL);
-
+// ---------- Le lobby : une grande salle (18 x 14 m), murs de 4 m, poutres au plafond, porte au nord ----------
+// (l'ordinateur, le tableau, le mannequin et les portails sont dedans ; le parcours, la tour… sont dehors)
+{
+  const FLOOR = ['#9b6b43', '#7f5634'], PLASTER = ['#d9cfc0', '#c4b9a8'], BEAM = ['#6b4429', '#583720'],
+    TRIM = ['#4f6d8f', '#3f5a78'], CUSH = ['#b0413e', '#8f3331'];
+  const X0 = -11.5, X1 = 7.5, Z0 = -5.5, Z1 = 8.5, H = 4, T = 0.4, cx = (X0 + X1) / 2, cz = (Z0 + Z1) / 2;
+  const W = X1 - X0, D = Z1 - Z0;
+  slab(cx, 0.02, cz, W, D, FLOOR, 0.04);                                  // parquet
+  add(X0 - T / 2, H / 2, cz, T, H, D + 2 * T, PLASTER);                   // mur ouest
+  add(X1 + T / 2, H / 2, cz, T, H, D + 2 * T, PLASTER);                   // mur est
+  add(cx, H / 2, Z1 + T / 2, W, H, T, PLASTER);                           // mur sud
+  // mur nord avec une porte de 3 m (x de 3 à 6) vers le parcours
+  const DX0 = 3, DX1 = 6, DH = 3;
+  add((X0 + DX0) / 2, H / 2, Z0 - T / 2, DX0 - X0, H, T, PLASTER);
+  add((DX1 + X1) / 2, H / 2, Z0 - T / 2, X1 - DX1, H, T, PLASTER);
+  add((DX0 + DX1) / 2, (DH + H) / 2, Z0 - T / 2, DX1 - DX0, H - DH, T, PLASTER);   // au-dessus de la porte
+  // plinthes bleues en bas des murs
+  add(X0 + 0.05, 0.15, cz, 0.12, 0.3, D, TRIM); add(X1 - 0.05, 0.15, cz, 0.12, 0.3, D, TRIM);
+  add(cx, 0.15, Z1 - 0.05, W, 0.3, 0.12, TRIM);
+  // poutres du plafond (on voit le ciel entre elles) et une poutre tout autour
+  for (let x = X0 + 1.5; x < X1; x += 3) add(x, H + 0.15, cz, 0.3, 0.3, D + 2 * T, BEAM);
+  add(cx, H + 0.15, Z0 - T / 2, W + 2 * T, 0.3, T, BEAM); add(cx, H + 0.15, Z1 + T / 2, W + 2 * T, 0.3, T, BEAM);
+  // colonnes dans les coins
+  [[X0 + 0.4, Z0 + 0.4], [X1 - 0.4, Z0 + 0.4], [X0 + 0.4, Z1 - 0.4], [X1 - 0.4, Z1 - 0.4]].forEach(([x, z]) => pillar(x, z, 0.6, H, 0.6, BEAM));
+  // mezzanine au sud-ouest (1,8 m), à atteindre en grimpant sur les caisses
+  slab(-6, 1.8, 7.3, 10, 2.4, FLOOR, 0.3);
+  add(-6, 2.1, 6.05, 10, 0.3, 0.1, BEAM);                                 // rebord
+  [-10.6, -6, -1.4].forEach(x => pillar(x, 6.2, 0.3, 1.65, 0.3, BEAM));   // poteaux sous la mezzanine
+  pillar(1.3, 7.6, 0.8, 0.8, 0.8, BOX); pillar(1.3, 6.8, 0.8, 1.3, 0.8, BOX);   // caisses pour monter
+  // bancs le long du mur est
+  [0, 3].forEach(z => { pillar(6.9, z, 0.8, 0.45, 2, BEAM); add(6.9, 0.5, z, 0.8, 0.1, 2, CUSH); });
+  // un tapis rouge entre l'entrée et l'ordinateur
+  slab(-1.95, 0.05, 2.5, 2.2, 5, CUSH, 0.03);
+}
 // ---------- Parcours (au nord) : des piliers de plus en plus hauts ----------
 // chaque pilier fait 2 x 2 m et monte de 0,6 m ; les trous grandissent vers la fin
 {
