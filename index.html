@@ -365,7 +365,8 @@ function makeCrawler(me) {
     // chaque doigt : ses 3 os et leur longueur (le bout du 3e = la pointe de la griffe)
     const chains = ['In', 'Mid', 'Out'].map(n => [1, 2, 3].map(k => bones['Finger' + n + k + s])).filter(ch => ch.every(Boolean))
       .map(ch => ch.map((b, k) => ({ b, len: k < 2 ? wp(b).distanceTo(wp(ch[k + 1])) : [0.239, 0.269, 0.239][['In', 'Mid', 'Out'].findIndex(n => b.name.includes(n))] || 0.25 })));
-    return { up, fo, ha, lu: wp(up).distanceTo(wp(fo)), lf: wp(fo).distanceTo(wp(ha)), chains };
+    const knuckle = bones['FingerMid1' + s] ? wp(ha).distanceTo(wp(bones['FingerMid1' + s])) : null;   // du poignet à la base des doigts
+    return { up, fo, ha, lu: wp(up).distanceTo(wp(fo)), lf: wp(fo).distanceTo(wp(ha)), chains, knuckle };
   };
   // la queue : 3 os qui pendent et ballottent (une petite chaîne de points avec de la gravité)
   const tailBones = ['Tail1', 'Tail2', 'Tail3'].map(n => bones[n]).filter(Boolean);
@@ -481,10 +482,9 @@ function poseCrawler(av, headPos, headQuat, hands) {
   hands.forEach(({ ball, side, f, gripQ }) => {
     const a = c.arm[side];
     if (!a.up || !a.fo || !a.ha) return;
-    // les griffes vont vers l'avant de la manette (un peu vers le bas) et c'est leur BOUT qui est à la main :
-    // ce qui touche le sol ou attrape, c'est la pointe des griffes
+    // les griffes vont vers l'avant de la manette (un peu vers le bas) ; la manette est à la base des doigts
     const clawDir = new THREE.Vector3(0, 0, -1).applyQuaternion(gripQ || headQuat).addScaledVector(Y_AXIS, -0.35).normalize();
-    const target = ball.clone().addScaledVector(clawDir, -CLAW_REACH * s);
+    const target = ball.clone().addScaledVector(clawDir, -(a.knuckle || CLAW_REACH) * s);
     a.up.scale.setScalar(1); a.ha.scale.setScalar(1);
     a.up.updateWorldMatrix(true, false);
     const sh = a.up.getWorldPosition(new THREE.Vector3());
@@ -3304,7 +3304,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 40;
+const GAME_VERSION = 41;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
