@@ -31,7 +31,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=31';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, solidOf } from './level.js?v=29'; // la carte, le mannequin, l'ordinateur, les portails
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, solidOf } from './level.js?v=32'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
@@ -133,6 +133,37 @@ byColor.forEach(({ color, line, geos }) => {
   scene.add(mesh);
   geos.forEach(g => g.dispose());
 });
+// les cadres des portails : à part, pour pouvoir les enlever en Be the monster (objet + blocs solides)
+const portalGroup = new THREE.Group();
+const portalSolids = PORTAL_BLOCKS.map(b => solidOf(b, THREE.Vector3));
+{
+  const [, , , , , , color, line] = PORTAL_BLOCKS[0];
+  const geos = PORTAL_BLOCKS.map(([cx, cy, cz, sx, sy, sz]) => {
+    const geo = new THREE.BoxGeometry(sx, sy, sz);
+    const uv = geo.attributes.uv;
+    const faceSize = [[sz, sy], [sz, sy], [sx, sz], [sx, sz], [sx, sy], [sx, sy]];
+    for (let f = 0; f < 6; f++) for (let k = 0; k < 4; k++) {
+      const i = f * 4 + k;
+      uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(faceSize[f][0])), uv.getY(i) * Math.max(1, Math.round(faceSize[f][1])));
+    }
+    return geo.translate(cx, cy, cz);
+  });
+  const mesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshStandardMaterial({ map: gridTexture(color, line, 1, 1), roughness: 0.9 }));
+  mesh.castShadow = mesh.receiveShadow = true;
+  portalGroup.add(mesh);
+  geos.forEach(g => g.dispose());
+}
+scene.add(portalGroup);
+solids.push(...portalSolids);
+let portalsOn = true;
+// en Be the monster : plus aucun portail (ni cadre, ni panneau, ni passage)
+function setPortals(on) {
+  if (on === portalsOn) return;
+  portalsOn = on;
+  portalGroup.visible = on;
+  if (on) solids.push(...portalSolids);
+  else for (const s of portalSolids) { const i = solids.indexOf(s); if (i >= 0) solids.splice(i, 1); }
+}
 // le clavier : un bloc invisible (le modèle 3D est chargé plus bas) pour que les mains se posent dessus
 solids.push(solidOf([KEYBOARD.x, KEYPAD.top + KEYBOARD.h / 2, KEYBOARD.z, KEYBOARD.w, KEYBOARD.h, KEYBOARD.d], THREE.Vector3));
 const PCFG = { ...CFG };                 // réglages du joueur (le mode grand agrandit le corps)
@@ -263,6 +294,125 @@ function setLook(av, look, color) {
   av.color = color;
   if (av.it) tintGorilla(av.root, '#ffffff', 1, 0, lavaTexture());   // mode tag : le chat est en lave (orange vif)
   else tintGorilla(av.root, big ? '#ff1a1a' : color, big ? 0.85 : 0.8);
+  // le grand monstre, c'est la créature de Lisandro (si elle est chargée ; sinon le grand gorille rouge)
+  const crawl = big && !!crawlerTemplate;
+  if (crawl && !av.crawler) av.crawler = makeCrawler(av === avatar);
+  av.crawlerOn = crawl;
+  if (av.crawler) av.crawler.root.visible = crawl;
+  av.root.visible = !crawl;
+}
+
+// ---------- Le monstre de Lisandro (crawler.glb) ----------
+// Ses yeux sont à la place de la tête du joueur ; ses longs bras vont chercher les mains (manettes).
+const CRAWLER_EYES = new THREE.Vector3(0, 2.37, 1.236);   // les yeux dans le modèle (m ; il regarde vers +Z)
+const CRAWLER_SCALE = 1.05 / BIG_SIZE;                     // × la taille du joueur (1,6 en monstre)
+const CRAWLER_HIPS_UP = 0.62;                              // hauteur des hanches (le pivot quand il se penche)
+const CRAWLER_TO_HIPS = new THREE.Vector3(0, 2.37 - 0.62, 1.236 + 1.35);   // des hanches aux yeux
+const CRAWLER_R = CRAWLER_TO_HIPS.length(), CRAWLER_PHI = Math.atan2(CRAWLER_TO_HIPS.z, CRAWLER_TO_HIPS.y);
+const _qb = new THREE.Quaternion();
+// le haut du sol (blocs) sous un point
+function groundAt(p, s) {
+  let g = -Infinity;
+  for (const b of solids) {
+    if (p.x < b.min.x || p.x > b.max.x || p.z < b.min.z || p.z > b.max.z) continue;
+    if (b.max.y <= p.y + 0.05 && b.max.y > g) g = b.max.y;
+  }
+  return g === -Infinity ? p.y - 2.5 * s : g;
+}
+let crawlerTemplate = null;
+new GLTFLoader().load('crawler.glb?v=1', gltf => {
+  crawlerTemplate = gltf.scene;
+  const avs = [avatar, ...[...remotes.values()].map(r => r.av)];
+  avs.forEach(av => { if (av && av.look === 'big') setLook(av, 'big', av.color); });
+}, undefined, err => console.warn('crawler.glb non chargé : le monstre reste un grand gorille', err));
+
+function makeCrawler(me) {
+  const root = cloneModel(crawlerTemplate);
+  const bones = {};
+  root.traverse(o => {
+    if (o.isBone) bones[o.name.replace(/\./g, '')] = o;   // (« UpperArm.L » devient « UpperArmL » au chargement)
+    if (o.isMesh) { o.frustumCulled = false; o.castShadow = true; }
+  });
+  const rest = new Map();
+  Object.values(bones).forEach(b => rest.set(b, b.quaternion.clone()));
+  root.updateMatrixWorld(true);
+  const wp = b => b.getWorldPosition(new THREE.Vector3());
+  const arm = s => {
+    const up = bones['UpperArm' + s], fo = bones['Forearm' + s], ha = bones['Hand' + s];
+    return {
+      up, fo, ha, lu: wp(up).distanceTo(wp(fo)), lf: wp(fo).distanceTo(wp(ha)),
+      fingers: ['In', 'Mid', 'Out'].flatMap(n => [1, 2, 3].map(k => bones['Finger' + n + k + s])).filter(Boolean),
+    };
+  };
+  // en vue à la 1re personne, la tête (et la mâchoire, les dents, les yeux) disparaît : la caméra est dedans
+  if (me && bones.Head) bones.Head.scale.setScalar(0.001);
+  scene.add(root);
+  return { root, bones, rest, arm: { G: arm('L'), D: arm('R') } };
+}
+
+// tourne un os de q (rotation en monde)
+function turnBoneWorld(bone, q) {
+  bone.updateWorldMatrix(true, false);
+  bone.getWorldQuaternion(_q1).premultiply(q);
+  bone.parent.getWorldQuaternion(_q2);
+  bone.quaternion.copy(_q2.invert().multiply(_q1));
+  bone.updateWorldMatrix(false, true);
+}
+
+function poseCrawler(av, headPos, headQuat, hands) {
+  const c = av.crawler, s = CRAWLER_SCALE * (av.size || 1);
+  c.rest.forEach((q, b) => b.quaternion.copy(q));
+  const look = new THREE.Vector3(0, 0, -1).applyQuaternion(headQuat);
+  const fwd = look.clone().setY(0);
+  if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+  fwd.normalize();
+  const right = new THREE.Vector3().crossVectors(fwd, Y_AXIS).normalize();
+  // quand le joueur se baisse, la créature penche l'avant du corps (les hanches restent au sol) au lieu de s'enfoncer
+  const ground = Math.max(groundAt(headPos, s), groundAt(headPos.clone().addScaledVector(fwd, -CRAWLER_TO_HIPS.z * s), s));
+  const H = (headPos.y - ground) / s - CRAWLER_HIPS_UP;   // hauteur des yeux au-dessus des hanches voulue (unités du modèle)
+  const bend = THREE.MathUtils.clamp(Math.acos(THREE.MathUtils.clamp(H / CRAWLER_R, -1, 1)) - CRAWLER_PHI, -0.3, 0.75);
+  c.root.scale.setScalar(s);
+  c.root.quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(fwd.x, fwd.z)).multiply(_qb.setFromAxisAngle(X_AXIS, bend));
+  c.root.position.copy(headPos).sub(CRAWLER_EYES.clone().multiplyScalar(s).applyQuaternion(c.root.quaternion));
+  c.root.updateMatrixWorld(true);
+
+  // le cou et la tête suivent le regard (en haut / en bas), en rattrapant la bascule du corps
+  const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(look.y, -1, 1)) + bend, -1.1, 1.2);
+  const qp = new THREE.Quaternion().setFromAxisAngle(right, pitch * 0.5);
+  if (c.bones.Neck2) turnBoneWorld(c.bones.Neck2, qp);
+  if (c.bones.Head) turnBoneWorld(c.bones.Head, qp);
+
+  hands.forEach(({ ball, side, f }) => {
+    const a = c.arm[side];
+    if (!a.up || !a.fo || !a.ha) return;
+    a.up.scale.setScalar(1); a.ha.scale.setScalar(1);
+    a.up.updateWorldMatrix(true, false);
+    const sh = a.up.getWorldPosition(new THREE.Vector3());
+    const d = ball.clone().sub(sh);
+    let dist = d.length();
+    // ses bras sont très longs : quand la main est près, le bras se replie et rétrécit (la griffe garde sa taille)
+    const k = THREE.MathUtils.clamp(dist / (0.72 * (a.lu + a.lf) * s), 0.28, 1.15);
+    a.up.scale.setScalar(k); a.ha.scale.setScalar(1 / k);
+    const lu = a.lu * s * k, lf = a.lf * s * k;
+    dist = THREE.MathUtils.clamp(dist, Math.abs(lu - lf) + 1e-3, lu + lf - 1e-4);
+    if (d.lengthSq() < 1e-8) d.copy(fwd);
+    const dn = d.normalize();
+    // le coude monte vers le haut et l'extérieur (comme une mante)
+    const pole = new THREE.Vector3(0, 1, 0).addScaledVector(right, side === 'D' ? 0.6 : -0.6).addScaledVector(fwd, -0.3);
+    pole.addScaledVector(dn, -pole.dot(dn));
+    if (pole.lengthSq() < 1e-6) pole.copy(right);
+    pole.normalize();
+    const cosA = THREE.MathUtils.clamp((lu * lu + dist * dist - lf * lf) / (2 * lu * dist), -1, 1);
+    const sinA = Math.sqrt(1 - cosA * cosA);
+    const elbow = sh.clone().addScaledVector(dn, cosA * lu).addScaledVector(pole, sinA * lu);
+    const wrist = sh.clone().addScaledVector(dn, dist);
+    aimBone(a.up, elbow.clone().sub(sh));
+    aimBone(a.fo, wrist.sub(elbow));
+    // les griffes se ferment avec la gâchette
+    const t = f ? THREE.MathUtils.clamp(+f[0] || 0, 0, 1) : 0;
+    a.fingers.forEach(b => b.rotateX(-(0.1 + 0.55 * t)));
+  });
+  c.root.updateMatrixWorld(true);
 }
 // devient (ou n'est plus) le chat : on garde sa taille, seule la couleur change
 function setIt(av, it) {
@@ -301,9 +451,17 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
       lf: hand.position.length() * AVATAR_SCALE,   // longueur de l'avant-bras (m)
       foreRest: fore.position.clone(), handRest: hand.position.clone(),
       upperMesh: stretchGroup(upper), foreMesh: stretchGroup(fore),
+      upperRest: upper.position.clone(),                          // (on le décale quand on lui arrache le bras)
+      tdir: Y_AXIS.clone().applyQuaternion(upper.quaternion),     // vers où le bras sort du torse (T-pose)
     };
   };
   const av = { root, bones, rest, arm: { G: arm('G'), D: arm('D') }, size: 1, look: 'base', balls: [] };
+  // la boule d'épaule fait partie du torse : quand le bras part, elle reste (avec la plaie)
+  root.updateMatrixWorld(true);
+  ['G', 'D'].forEach(s => {
+    const ep = bones['BrasHaut_' + s].children.find(o => o.isMesh && /Epaule/.test(o.name));
+    if (ep && bones.Torse) bones.Torse.attach(ep);
+  });
 
   // la boule de la main (collision) ; le poignet touche le bas de la boule.
   // Modèle avec doigts : on voit la vraie main, la boule reste invisible (elle sert aux distances).
@@ -417,6 +575,7 @@ function twistToward(bone, handQ, amount) {
 function poseGorilla(av, headPos, headQuat, hands) {
   const { root, rest, arm } = av;
   rest.forEach((q, b) => b.quaternion.copy(q));           // repartir de la T-pose
+  for (const s of ['G', 'D']) if (arm[s].upperRest) arm[s].upper.position.copy(arm[s].upperRest);   // l'épaule n'est plus tirée
 
   // le corps suit la tête (position) et l'orientation horizontale du regard
   const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(headQuat);
@@ -472,6 +631,7 @@ function poseGorilla(av, headPos, headQuat, hands) {
     a.hand.quaternion.copy(_q2.invert().multiply(handQ));
     a.hand.updateWorldMatrix(false, true);
   });
+  if (av.crawlerOn && av.crawler) poseCrawler(av, headPos, headQuat, hands);   // le monstre de Lisandro
 }
 
 // le gorille du joueur suit le casque et les manettes
@@ -521,7 +681,8 @@ const DUMMY_CFG = { ...PROP_CFG };     // à lui seul : sans tête, il ne se red
 const dummy = createProp(solids, DUMMY.pos, DUMMY.yaw, DUMMY_CFG);
 const FOOT = 0.55 * AVATAR_SCALE;   // le bas du torse est 0,55 au-dessus de l'origine du modèle
 const ARM_LEN = ARM_CFG.BALLS[ARM_CFG.BALLS.length - 1][1];   // épaule → centre de la boule (m)
-const RIP_EXTRA = 0.15;             // le bras s'étire de ça avant de s'arracher (m)
+const RIP_EXTRA = 0.3;              // l'épaule s'ouvre de ça avant que le bras s'arrache (m)
+const EP_R = 0.1;                   // rayon de la boule d'épaule (m, gorille normal) : la déchirure se voit au-delà
 let dummyRoot = null;
 let dummyTete = null;                // l'os de la tête du mannequin (pour la décapitation)
 const dummyArms = {};             // G et D : os, longueurs, pose debout, encore attaché ou pas
@@ -565,7 +726,10 @@ function buildDummy(root) {
       foreRest: fore.position.clone(), handRest: hand.position.clone(),
       upperMesh: dummyStretchGroup(upper), foreMesh: dummyStretchGroup(fore),
       attached: true, rest: null, upperPos: upper.position.clone(),
+      tdir: Y_AXIS.clone().applyQuaternion(upper.quaternion),   // vers où le bras sort du torse (T-pose) : là où sera la plaie
+      tear: null, wound: null, armWound: null,
     };
+    if (a.epaule) a.torso.attach(a.epaule);              // la boule d'épaule reste toujours sur le torse
     // bras : épaule → coude → poignet (au-dessus de la boule posée au sol)
     const shoulder = upper.getWorldPosition(new THREE.Vector3());
     const wrist = new THREE.Vector3(a.sg * 0.3, FOOT + 2 * HAND_RADIUS, 0.28);
@@ -590,29 +754,45 @@ function buildDummy(root) {
 
 // remet un bras encore attaché dans sa pose debout, sans étirement
 function restArm(a) {
+  a.upper.position.copy(a.upperPos);
   a.upper.quaternion.copy(a.rest[0]); a.fore.quaternion.copy(a.rest[1]); a.hand.quaternion.copy(a.rest[2]);
   a.upperMesh.scale.set(1, 1, 1); a.foreMesh.scale.set(1, 1, 1);
   a.fore.position.copy(a.foreRest); a.hand.position.copy(a.handRest);
   a.upper.updateWorldMatrix(true, true);
 }
 
-// tire le bras pour que sa boule aille vers target (monde) ; renvoie true s'il faut l'arracher
+// tire le bras pour que sa boule aille vers target (monde) ; renvoie true s'il faut l'arracher.
+// Le bras ne s'étire pas (ce n'est pas un élastique) : une fois tendu, c'est l'épaule qui s'ouvre,
+// la chair s'étire en filaments qui cassent un par un, puis tout lâche.
 function pullArm(a, target) {
   restArm(a);
   const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
   const d = target.clone().sub(shoulder);
   const L = d.length();
   if (L > ARM_LEN + RIP_EXTRA) return true;
-  if (L < 1e-4) return false;
+  if (L < 1e-4) { clearTear(a); return false; }
   const dn = d.clone().divideScalar(L);
   // la boule est au bout du bras, dans son prolongement ; le poignet est juste avant
   let dist = L - HAND_RADIUS;
-  const k = Math.max(1, dist / (0.999 * (a.lu + a.lf)));   // tiré trop loin : le bras s'étire
-  a.upperMesh.scale.set(1, k, 1); a.foreMesh.scale.set(1, k, 1);
-  a.fore.position.copy(a.foreRest).multiplyScalar(k);
-  a.hand.position.copy(a.handRest).multiplyScalar(k);
-  const lu = a.lu * k, lf = a.lf * k;
-  dist = THREE.MathUtils.clamp(dist, 0.05, lu + lf - 1e-4);
+  const reach = 0.999 * (a.lu + a.lf);
+  const gap = Math.max(0, dist - reach);                 // plus loin que le bras tendu : l'épaule se déchire
+  const maxGap = ARM_LEN + RIP_EXTRA - HAND_RADIUS - reach;
+  if (gap > 0) {
+    a.upper.position.copy(a.torso.worldToLocal(shoulder.clone().addScaledVector(dn, gap)));
+    a.upper.updateWorldMatrix(false, true);
+  }
+  // la déchirure se voit dès que le haut du bras sort de la boule d'épaule
+  const kv = THREE.MathUtils.clamp((gap - 0.8 * EP_R) / (maxGap - 0.8 * EP_R), 0, 1);
+  if (kv > 0) {
+    a.tear = a.tear || makeTear(0.07);
+    updateTear(a.tear, shoulder.clone().addScaledVector(dn, 0.8 * EP_R), a.upper.getWorldPosition(new THREE.Vector3()), kv);
+    const ld = toLocalDir(a.torso, dn);
+    tearEnds(a.tear, a.upper, new THREE.Vector3(0, 0.01, 0), new THREE.Vector3(0, -1, 0), 0.14,
+      a.torso, a.upperPos.clone().addScaledVector(ld, 0.17), ld, 0.15, skinOf(a.upperMesh));
+  } else clearTear(a);
+  shoulder.addScaledVector(dn, gap);
+  const lu = a.lu, lf = a.lf;
+  dist = THREE.MathUtils.clamp(dist - gap, 0.05, lu + lf - 1e-4);
   const cosA = THREE.MathUtils.clamp((lu * lu + dist * dist - lf * lf) / (2 * lu * dist), -1, 1);
   const pole = new THREE.Vector3(a.sg * 0.8, 0, -0.6).applyQuaternion(dummy.quat);   // coude vers l'extérieur
   pole.addScaledVector(dn, -pole.dot(dn));
@@ -625,12 +805,13 @@ function pullArm(a, target) {
   aimBone(a.hand, dn);
   return false;
 }
+function clearTear(a) { if (a && a.tear) { removeTear(a.tear); a.tear = null; } }
 
-// petit « pop » (pas de sang) + vibration de la manette
+// petit « pop » + vibration de la manette (sound = false : juste la vibration, l'arrachage a son propre bruit)
 let audioCtx = null;
 const inputSources = [null, null];
-function popFeedback(i) {
-  try {
+function popFeedback(i, sound = true) {
+  if (sound) try {
     audioCtx = audioCtx || new AudioContext();
     const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
     o.frequency.setValueAtTime(520, t); o.frequency.exponentialRampToValueAtTime(90, t + 0.12);
@@ -687,12 +868,12 @@ function stepSound(i) {
 // Inspiré des vidéos : sang très foncé, taches irrégulières avec plein de petites gouttes autour,
 // le moignon continue de couler, les objets arrachés gouttent, et les mains deviennent rouges.
 const BLOOD_MAX = 700;
-const bloodMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.018, 0),
-  new THREE.MeshStandardMaterial({ color: 0x4a0000, roughness: 0.2 }), BLOOD_MAX);
+const bloodMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.013, 0),
+  new THREE.MeshStandardMaterial({ color: 0x6a0303, roughness: 0.15 }), BLOOD_MAX);
 bloodMesh.frustumCulled = false; bloodMesh.count = 0; scene.add(bloodMesh);
 const drops = [], splats = [], bleeders = [];
 const splatGeo = new THREE.PlaneGeometry(2, 2);
-const _m4 = new THREE.Matrix4(), _q4 = new THREE.Quaternion(), _s4 = new THREE.Vector3(), _z = new THREE.Vector3(0, 0, 1);
+const _m4 = new THREE.Matrix4(), _q4 = new THREE.Quaternion(), _s4 = new THREE.Vector3(), _z = new THREE.Vector3(0, 0, 1), _vd = new THREE.Vector3();
 // 4 formes de taches dessinées au hasard : une grosse flaque bosselée + des éclaboussures autour
 const splatMaps = [0, 1, 2, 3].map(() => {
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -703,7 +884,7 @@ const splatMaps = [0, 1, 2, 3].map(() => {
   for (let k = 0; k < 18; k++) { const a = Math.random() * 6.28, d = 30 + Math.random() * 30; blob(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 1.5 + Math.random() * 3.5); }
   const t = new THREE.CanvasTexture(c); return t;
 });
-const splatMats = splatMaps.map(m => new THREE.MeshStandardMaterial({ color: 0x2e0000, roughness: 0.15, alphaMap: m, transparent: true,
+const splatMats = splatMaps.map(m => new THREE.MeshStandardMaterial({ color: 0x4a0404, roughness: 0.12, alphaMap: m, transparent: true,
   depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
 function emitDrop(p, v, s) {
   if (drops.length >= BLOOD_MAX) drops.shift();
@@ -717,7 +898,10 @@ function bloodBurst(p, n = 40) {
   squishSound(p);
 }
 // un point qui saigne pendant un moment (moignon du cou ou de l'épaule, tête ou bras arrachés)
-function addBleeder(obj, local, secs, rate) { bleeders.push({ obj, local: local.clone(), until: performance.now() + secs * 1000, rate, acc: 0 }); }
+// dir (dans l'espace de obj) : le sang gicle par jets, au rythme du cœur, de moins en moins fort
+function addBleeder(obj, local, secs, rate, dir = null) {
+  bleeders.push({ obj, local: local.clone(), until: performance.now() + secs * 1000, start: performance.now(), secs, rate, acc: 0, dir: dir && dir.clone().normalize() });
+}
 // une goutte qui tombe sur une tache déjà là : la tache s'agrandit (au lieu d'en faire une nouvelle)
 const SPLAT_MAX = 0.45;
 function growSplat(p, n, big = 1) {
@@ -761,8 +945,26 @@ function updateBlood(dt) {
     const b = bleeders[k];
     if (now > b.until || !b.obj.parent) { bleeders.splice(k, 1); continue; }
     const left = (b.until - now) / 1000;
-    b.acc += dt * b.rate * Math.min(1, left / 1.5);          // ça coule de moins en moins
     const p = b.obj.localToWorld(b.local.clone());
+    if (b.dir) {                                             // une artère : des jets à chaque battement
+      const age = (now - b.start) / 1000, beat = (age * 1.3) % 1;   // ~78 battements par minute
+      const pressure = Math.pow(Math.max(0, 1 - age / b.secs), 0.6);
+      const dw = b.dir.clone().transformDirection(b.obj.matrixWorld);
+      if (beat < 0.22 && pressure > 0.05) {
+        b.acc += dt * b.rate * 4 * pressure;
+        while (b.acc >= 1) {
+          b.acc--;
+          const v = dw.clone().multiplyScalar((1.2 + 3.2 * pressure) * (1 - beat * 2))
+            .add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.3, Math.random() - 0.5).multiplyScalar(0.5));
+          emitDrop(p, v, 0.5 + Math.random() * 0.9);
+        }
+      } else {                                               // entre deux jets : ça coule
+        b.acc += dt * b.rate * 0.3 * Math.min(1, left / 1.5);
+        while (b.acc >= 1) { b.acc--; emitDrop(p, dw.clone().multiplyScalar(0.3).add(new THREE.Vector3((Math.random() - 0.5) * 0.3, 0, (Math.random() - 0.5) * 0.3)), 0.4 + Math.random() * 0.6); }
+      }
+      continue;
+    }
+    b.acc += dt * b.rate * Math.min(1, left / 1.5);          // ça coule de moins en moins
     while (b.acc >= 1) { b.acc--; emitDrop(p, new THREE.Vector3((Math.random() - 0.5) * 0.6, Math.random() * 0.5, (Math.random() - 0.5) * 0.6), 0.4 + Math.random() * 0.8); }
   }
   for (let k = drops.length - 1; k >= 0; k--) {
@@ -777,12 +979,181 @@ function updateBlood(dt) {
     m.material.color.copy(m.userData.cleanColor).lerp(_bloodCol, 0.85 * k);
   });
   bloodMesh.count = drops.length;
-  drops.forEach((d, k) => { _s4.setScalar(d.s); _m4.compose(d.p, _q4, _s4); bloodMesh.setMatrixAt(k, _m4); });
+  drops.forEach((d, k) => {                               // une goutte rapide s'allonge dans le sens où elle va
+    const sp = d.v.length();
+    if (sp > 0.3) _q4.setFromUnitVectors(Y_AXIS, _vd.copy(d.v).divideScalar(sp)); else _q4.identity();
+    _s4.set(d.s, d.s * (1 + Math.min(4, sp * 0.6)), d.s);
+    _m4.compose(d.p, _q4, _s4); bloodMesh.setMatrixAt(k, _m4);
+  });
   bloodMesh.instanceMatrix.needsUpdate = true;
   for (let k = splats.length - 1; k >= 0; k--) {         // les taches restent 60 s puis s'effacent
     const o = splats[k], a = (now - o.userData.born) / 1000;
     if (a > 60) o.material.opacity = Math.max(0, 1 - (a - 60) / 8);
     if (a > 68) { scene.remove(o); o.material.dispose(); splats.splice(k, 1); }
+  }
+}
+
+// ---------- Blessures réalistes : chair, graisse, os cassé, peau déchirée ----------
+const FLESH = new THREE.MeshStandardMaterial({ color: 0x8c1212, roughness: 0.28 });
+const FLESH_DARK = new THREE.MeshStandardMaterial({ color: 0x4a0606, roughness: 0.25 });
+const FAT = new THREE.MeshStandardMaterial({ color: 0xd8b088, roughness: 0.5 });
+const BONE_MAT = new THREE.MeshStandardMaterial({ color: 0xeee3c8, roughness: 0.55 });
+const TENDON = new THREE.MeshStandardMaterial({ color: 0xd6a49c, roughness: 0.35 });
+// une plaie de rayon r (unités du parent), tournée vers +Y ; skin = la fourrure autour (lambeaux de peau)
+function makeWound(r, skin) {
+  const g = new THREE.Group();
+  const flesh = new THREE.CircleGeometry(r, 18);
+  const pos = flesh.attributes.position;
+  for (let k = 1; k < pos.count; k++) { const j = 0.78 + Math.random() * 0.3; pos.setXY(k, pos.getX(k) * j, pos.getY(k) * j); }
+  pos.setZ(0, r * 0.18);                              // la chair bombe un peu au milieu
+  flesh.rotateX(-Math.PI / 2); flesh.computeVertexNormals();
+  g.add(new THREE.Mesh(flesh, FLESH));
+  const fat = new THREE.Mesh(new THREE.RingGeometry(r * 0.8, r * 0.97, 18), FAT);   // la graisse sous la peau
+  fat.rotation.x = -Math.PI / 2; fat.position.y = r * 0.01;
+  g.add(fat);
+  for (let k = 0; k < 4; k++) {                       // les muscles déchirés (plus sombres)
+    const m = new THREE.Mesh(new THREE.SphereGeometry(r * (0.14 + Math.random() * 0.1), 6, 4), FLESH_DARK);
+    const a = Math.random() * 6.28, d = Math.random() * r * 0.55;
+    m.position.set(Math.cos(a) * d, r * 0.05, Math.sin(a) * d); m.scale.y = 0.35;
+    g.add(m);
+  }
+  // l'os, décentré, qui dépasse et finit en éclat cassé en biais
+  const bone = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.19, r * 0.24, r * 0.55, 8), BONE_MAT);
+  bone.position.set(r * 0.12, r * 0.22, -r * 0.06); bone.rotation.z = -0.18;
+  g.add(bone);
+  const shard = new THREE.Mesh(new THREE.ConeGeometry(r * 0.17, r * 0.32, 5), BONE_MAT);
+  shard.position.set(r * 0.2, r * 0.6, -r * 0.02); shard.rotation.z = -0.55;
+  g.add(shard);
+  const marrow = new THREE.Mesh(new THREE.CircleGeometry(r * 0.09, 8), FLESH_DARK);
+  marrow.position.set(r * 0.08, r * 0.5, -r * 0.06); marrow.rotation.x = -Math.PI / 2;
+  g.add(marrow);
+  if (skin) for (let k = 0; k < 8; k++) {             // lambeaux de peau tout autour, retournés vers l'extérieur
+    const a = k / 8 * Math.PI * 2 + Math.random() * 0.5;
+    const f = new THREE.Mesh(new THREE.ConeGeometry(r * (0.12 + Math.random() * 0.08), r * (0.3 + Math.random() * 0.35), 3), skin);
+    f.position.set(Math.cos(a) * r * 0.95, 0, Math.sin(a) * r * 0.95);
+    f.quaternion.setFromUnitVectors(Y_AXIS, new THREE.Vector3(Math.cos(a) * 0.85, 0.5, Math.sin(a) * 0.85).normalize());
+    g.add(f);
+  }
+  g.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
+  return g;
+}
+function addWound(parent, localPos, localDir, r, skin) {
+  const w = makeWound(r, skin);
+  w.position.copy(localPos);
+  w.quaternion.setFromUnitVectors(Y_AXIS, localDir.clone().normalize());
+  parent.add(w);
+  return w;
+}
+function removeWound(w) {
+  if (!w) return;
+  w.parent?.remove(w);
+  w.traverse(o => o.geometry?.dispose());
+}
+const skinOf = obj => { let m = null; obj?.traverse(o => { if (!m && o.isMesh && /Fourrure/.test(o.material?.name || '')) m = o.material; }); return m; };
+
+// ---------- La déchirure : avant de lâcher, la chair s'étire en filaments qui cassent un par un ----------
+const UNIT_CYL = new THREE.CylinderGeometry(1, 1, 1, 6).translate(0, 0.5, 0);
+// la masse de chair étirée : épaisse aux deux bouts, toute fine au milieu, un peu bosselée
+const HOURGLASS = (() => {
+  const pts = [];
+  for (let k = 0; k <= 10; k++) { const y = k / 10; pts.push(new THREE.Vector2(0.25 + 0.75 * (1 - Math.sin(Math.PI * y)) * (0.9 + 0.2 * Math.random()), y)); }
+  return new THREE.LatheGeometry(pts, 8);
+})();
+// tapered strand: thick at the ends, thin in the middle (like a pulled tendon)
+const STRAND = (() => {
+  const pts = [];
+  for (let k = 0; k <= 6; k++) { const y = k / 6; pts.push(new THREE.Vector2(0.35 + 0.65 * (1 - Math.sin(Math.PI * y)), y)); }
+  return new THREE.LatheGeometry(pts, 5);
+})();
+function makeTear(r) {
+  const g = new THREE.Group();
+  const tube = new THREE.Mesh(HOURGLASS, FLESH);      // la masse de chair qui s'amincit
+  g.add(tube);
+  const strands = [];
+  for (let k = 0; k < 14; k++) {
+    const mat = k < 4 ? TENDON : k < 11 ? FLESH : FLESH_DARK;
+    const m = new THREE.Mesh(STRAND, mat);
+    const disc = () => { const a = Math.random() * 6.28, d = 0.35 + Math.random() * 0.6; return [Math.cos(a) * d, Math.sin(a) * d]; };
+    strands.push({ m, a: disc(), b: disc(), t: 0.12 + Math.random() * 0.16, snap: 0.25 + Math.random() * 0.73 });
+    g.add(m);
+  }
+  g.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
+  scene.add(g);
+  return { g, tube, strands, r, tubeGone: false };
+}
+const _tu = new THREE.Vector3(), _tv = new THREE.Vector3(), _ta = new THREE.Vector3(), _tb = new THREE.Vector3();
+function placeCyl(m, a, b, rad) {
+  const d = _tb.copy(b).sub(a), L = d.length();
+  m.visible = L > 1e-4;
+  if (!m.visible) return;
+  m.position.copy(a);
+  m.quaternion.setFromUnitVectors(Y_AXIS, d.divideScalar(L));
+  m.scale.set(rad, L, rad);
+}
+// A = côté corps, B = côté morceau qui part ; k = 0 (ça tient) … 1 (ça lâche)
+function updateTear(T, A, B, k) {
+  const dn = B.clone().sub(A);
+  if (dn.lengthSq() < 1e-8) dn.set(0, 1, 0);
+  dn.normalize();
+  _tu.crossVectors(dn, Math.abs(dn.y) < 0.9 ? Y_AXIS : X_AXIS).normalize();
+  _tv.crossVectors(dn, _tu);
+  if (!T.tubeGone && k > 0.8) { T.tubeGone = true; T.tube.visible = false; squirt(A.clone().lerp(B, 0.5), 10); snapSound(A); }
+  if (!T.tubeGone) placeCyl(T.tube, A, B, T.r * (0.95 - 0.7 * k));
+  for (const s of T.strands) {
+    if (s.gone) continue;
+    if (k > s.snap) { s.gone = true; s.m.visible = false; squirt(A.clone().lerp(B, Math.random()), 4); snapSound(A); continue; }
+    const pa = A.clone().addScaledVector(_tu, s.a[0] * T.r).addScaledVector(_tv, s.a[1] * T.r);
+    const pb = B.clone().addScaledVector(_tu, s.b[0] * T.r).addScaledVector(_tv, s.b[1] * T.r);
+    placeCyl(s.m, pa, pb, T.r * s.t * (1 - 0.6 * k));
+  }
+}
+function removeTear(T) {
+  if (!T) return;
+  scene.remove(T.g);
+  removeWound(T.w1); removeWound(T.w2);
+}
+// pendant la déchirure, on voit déjà la chair aux deux bouts : end = le morceau qui part, base = le corps
+function tearEnds(T, end, endPos, endDir, rEnd, base, basePos, baseDir, rBase, skin) {
+  if (!T.w1) { T.w1 = addWound(end, endPos, endDir, rEnd, skin); T.w2 = addWound(base, basePos, baseDir, rBase, skin); return; }
+  T.w2.position.copy(basePos);
+  T.w2.quaternion.setFromUnitVectors(Y_AXIS, baseDir.clone().normalize());
+}
+const toLocalDir = (obj, d) => d.clone().applyQuaternion(obj.getWorldQuaternion(new THREE.Quaternion()).invert()).normalize();
+// quelques gouttes qui partent d'un coup (un filament qui casse)
+function squirt(p, n) {
+  for (let k = 0; k < n; k++) emitDrop(p, new THREE.Vector3(Math.random() - 0.5, Math.random() * 0.8, Math.random() - 0.5).multiplyScalar(1.5), 0.3 + Math.random() * 0.6);
+}
+
+// ---------- Le membre arraché est mou : l'avant-bras et la main pendent et ballottent ----------
+function makeFlop(bones) {
+  return bones.filter(Boolean).map((b, k) => ({ b, d: null, w: new THREE.Vector3(), p: null, v: null, max: k === 0 ? 2.3 : 1.1, invL: k === 0 ? 3.3 : 8 }));
+}
+const _fq = new THREE.Quaternion();
+function updateFlops(dt) {
+  if (dt <= 0) return;
+  for (const e of things) {
+    if (!e.flop) continue;
+    for (const s of e.flop) {
+      const par = s.b.parent;
+      par.updateWorldMatrix(true, false);
+      const P = Y_AXIS.clone().applyQuaternion(par.getWorldQuaternion(_fq));   // dans le prolongement du morceau d'avant
+      const o = s.b.getWorldPosition(new THREE.Vector3());
+      if (!s.d) { s.d = P.clone(); s.p = o.clone(); s.v = new THREE.Vector3(); continue; }
+      const vel = o.clone().sub(s.p).divideScalar(dt);
+      const acc = vel.clone().sub(s.v).divideScalar(dt).clampLength(0, 80);
+      s.v.copy(vel); s.p.copy(o);
+      // la gravité le fait pendre ; quand on secoue, le bout reste en arrière (inertie)
+      const f = new THREE.Vector3(0, -9.8, 0).sub(acc).multiplyScalar(s.invL);
+      f.addScaledVector(s.d, -f.dot(s.d));
+      s.w.addScaledVector(f, dt).multiplyScalar(Math.exp(-2.5 * dt));
+      const prev = s.d.clone();
+      s.d.addScaledVector(s.w, dt).normalize();
+      s.w.addScaledVector(s.d, -s.w.dot(s.d));
+      const ang = s.d.angleTo(P);
+      if (ang > s.max) { s.d.copy(P).lerp(s.d, s.max / ang).normalize(); s.w.multiplyScalar(0.3); }   // une articulation a ses limites
+      if (phys.deepest(o.clone().addScaledVector(s.d, 0.13), 0.03)) { s.d.copy(prev); s.w.set(0, 0, 0); }   // jamais à travers le sol
+      aimBone(s.b, s.d);
+    }
   }
 }
 
@@ -809,6 +1180,37 @@ function squishSound(p) {             // « splotch » mou, moins fort si c'est 
     f.frequency.setValueAtTime(900, t); f.frequency.exponentialRampToValueAtTime(250, t + 0.25);
     g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
     s.connect(f).connect(g).connect(A.destination); s.start(t); s.stop(t + 0.32);
+  } catch (e) { }
+}
+// l'arrachage : craquement sec de l'os + déchirure humide et grave + « splotch »
+function ripSound(p) {
+  squishSound(p);
+  try {
+    const A = ac(), t = A.currentTime;
+    const vol = 1 / (1 + p.distanceTo(camera.getWorldPosition(new THREE.Vector3())) * 0.4);
+    const crack = A.createBufferSource(), f1 = A.createBiquadFilter(), g1 = A.createGain();
+    crack.buffer = getNoise(); f1.type = 'highpass'; f1.frequency.value = 1700;
+    g1.gain.setValueAtTime(0.9 * vol, t); g1.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+    crack.connect(f1).connect(g1).connect(A.destination); crack.start(t, Math.random() * 0.5); crack.stop(t + 0.06);
+    const tear = A.createBufferSource(), f2 = A.createBiquadFilter(), g2 = A.createGain();
+    tear.buffer = getNoise(); tear.playbackRate.value = 0.45;
+    f2.type = 'lowpass'; f2.Q.value = 6;
+    f2.frequency.setValueAtTime(900, t); f2.frequency.exponentialRampToValueAtTime(160, t + 0.4);
+    g2.gain.setValueAtTime(0.0001, t); g2.gain.exponentialRampToValueAtTime(0.7 * vol, t + 0.03); g2.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+    tear.connect(f2).connect(g2).connect(A.destination); tear.start(t, Math.random() * 0.5); tear.stop(t + 0.47);
+  } catch (e) { }
+}
+// un filament qui casse : petit « tac » mou
+let lastSnap = 0;
+function snapSound(p) {
+  const now = performance.now();
+  if (now - lastSnap < 40) return;
+  lastSnap = now;
+  try {
+    const A = ac(), t = A.currentTime, o = A.createOscillator(), g = A.createGain();
+    o.type = 'triangle'; o.frequency.setValueAtTime(240 + Math.random() * 120, t); o.frequency.exponentialRampToValueAtTime(70, t + 0.08);
+    g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    o.connect(g).connect(A.destination); o.start(t); o.stop(t + 0.11);
   } catch (e) { }
 }
 function landThud(k) {                 // « boum » grave quand on retombe de haut
@@ -847,13 +1249,13 @@ function updateSteps(S, now) {
   });
 }
 
-// arrache le bras : la boule d'épaule reste sur le torse, le bras devient un objet tout droit
+// arrache le bras : la boule d'épaule reste sur le torse (avec une vraie plaie), le bras devient un objet mou
 function ripArm(a, target) {
+  clearTear(a);
   restArm(a);
   const shoulder = a.upper.getWorldPosition(new THREE.Vector3());
   const dn = target.clone().sub(shoulder).normalize();
   a.attached = false;
-  if (a.epaule) a.torso.attach(a.epaule);                // l'épaule ne part pas avec le bras
   const prop = createProp(solids, [0, 0, 0], 0, ARM_CFG);
   prop.quat.setFromUnitVectors(Y_AXIS, dn);
   prop.pos.copy(target).addScaledVector(dn, -ARM_LEN);
@@ -863,12 +1265,18 @@ function ripArm(a, target) {
   a.upper.position.set(0, 0, 0);
   a.upper.quaternion.identity(); a.fore.quaternion.identity(); a.hand.quaternion.identity();  // bras tendu le long de +Y
   scene.add(root);
-  const e = { id: 'arm-' + a.side, prop, root, drop: 0, arm: a };
+  const e = { id: 'arm-' + a.side, prop, root, drop: 0, arm: a, flop: makeFlop([a.fore, a.hand]) };
   things.push(e);
   placeThing(e);
-  bloodBurst(shoulder, 120);
-  addBleeder(a.torso, a.upperPos, 5, 25);                // l'épaule coule
-  addBleeder(root, new THREE.Vector3(0, 0, 0), 6, 10);    // le bras arraché goutte
+  // les plaies : sur l'épaule (chair, os, peau déchirée) et en haut du bras arraché
+  const skin = skinOf(a.upperMesh) || skinOf(a.torso);
+  const wp = a.upperPos.clone().addScaledVector(a.tdir, 0.17);
+  a.wound = addWound(a.torso, wp, a.tdir, 0.15, skin);
+  a.armWound = addWound(a.upper, new THREE.Vector3(0, 0.01, 0), new THREE.Vector3(0, -1, 0), 0.14, skin);
+  bloodBurst(shoulder, 90);
+  ripSound(shoulder);
+  addBleeder(a.torso, wp, 6, 22, a.tdir);                  // l'épaule gicle par jets
+  addBleeder(a.upper, new THREE.Vector3(0, 0, 0), 6, 8);   // le bras arraché goutte
   return e;
 }
 
@@ -883,11 +1291,11 @@ function restoreArm(a) {
     things.splice(i, 1);
     if (typeof remoteHolder !== 'undefined') remoteHolder.delete(e.id);
   }
+  removeWound(a.wound); removeWound(a.armWound); a.wound = a.armWound = null;
   a.torso.add(a.upper);
   a.upper.position.copy(a.upperPos);
   a.attached = true;
   restArm(a);                                            // pose debout, matrices à jour
-  if (a.epaule) a.upper.attach(a.epaule);                // la boule d'épaule repart avec le bras
 }
 
 function placeThing(e) {
@@ -968,8 +1376,9 @@ function releaseGrab(i) {
   if (!h) return;
   held[i] = null;
   if (h.type === 'head') unstretchHead(victimTete(h.v));   // la tête reprend sa place
+  removeTear(h.tear);                                      // la chair qui s'étirait se remet en place
   if (h.type === 'head' || h.type === 'body' || h.type === 'parm') return;   // lâché avant d'avoir arraché : rien ne se passe
-  if (h.type === 'arm') { if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
+  if (h.type === 'arm') { clearTear(h.a); if (h.a.attached) restArm(h.a); return; }   // le bras reprend sa place
   const v = new THREE.Vector3();
   if (h.trail.length >= 2) {
     const a = h.trail[0], b = h.trail[h.trail.length - 1];
@@ -997,9 +1406,9 @@ function updatePulls(now) {
     if (!h || h.type !== 'arm') return;
     if (!h.a.attached) { held[i] = null; return; }
     const target = handMeshes[i].position.clone().add(h.off);
-    if (!holdsBody(i, 'dummy')) {      // personne ne tient le corps : le bras s'étire mais ne s'arrache pas
+    if (!holdsBody(i, 'dummy')) {      // personne ne tient le corps : le bras se tend mais ne s'arrache pas
       const sh = h.a.upper.getWorldPosition(new THREE.Vector3());
-      const d = target.clone().sub(sh), max = ARM_LEN + RIP_EXTRA - 0.01;
+      const d = target.clone().sub(sh), max = ARM_LEN + 0.02;
       if (d.length() > max) target.copy(sh).addScaledVector(d.normalize(), max);
     }
     {                                  // plus le bras est tendu, plus la manette vibre
@@ -1013,7 +1422,7 @@ function updatePulls(now) {
       bloodyHand(i);
       net.send({ t: 'rip', s: h.a.side, p: r3(e.prop.pos), q: r3(e.prop.quat) });
       held[i].trail.push({ t: now, p: e.prop.pos.clone() });
-      popFeedback(i);
+      popFeedback(i, false);
     }
   });
 }
@@ -1057,7 +1466,7 @@ function tryGrabHead(i) {
     const dHead = c.distanceTo(hp) - r;
     // ses bras (pour un autre joueur)
     let dArm = Infinity, armSide = null;
-    if (rm) for (const sd of ['G', 'D']) { const dA = playerArmDistance(rm.av, sd, hp); if (dA < dArm) { dArm = dA; armSide = sd; } }
+    if (rm && !rm.av.crawlerOn) for (const sd of ['G', 'D']) { const dA = playerArmDistance(rm.av, sd, hp); if (dA < dArm) { dArm = dA; armSide = sd; } }
     if (otherBody) {
       if (dHead <= reach && dHead < bestD) { best = { type: 'head', v }; bestD = dHead; }
       if (dArm <= reach && dArm < bestD) { best = { type: 'parm', v, side: armSide }; bestD = dArm; }
@@ -1129,9 +1538,17 @@ function popHead(tete, id) {
   const e = { id, prop, root, drop: 0, head: true, born: performance.now() };
   things.push(e);
   placeThing(e);
-  bloodBurst(c.clone().add(new THREE.Vector3(0, -r, 0)), 160);   // ça gicle du cou
-  addBleeder(tete.parent, tete.userData.rest || tete.position, 6, 30);   // le cou coule
-  addBleeder(root, new THREE.Vector3(0, -r, 0), 8, 10);   // la tête goutte
+  // les plaies : le cou (chair, colonne vertébrale cassée, peau déchirée) et le dessous de la tête
+  const skin = skinOf(tete.parent) || skinOf(tete);
+  const neckPos = (tete.userData.rest || tete.position).clone();
+  removeWound(tete.userData.neckWound);
+  tete.userData.neckWound = addWound(tete.parent, neckPos, Y_AXIS, 0.17, skin);
+  addWound(clone, new THREE.Vector3(0, 0.05, 0), new THREE.Vector3(0, -1, 0), 0.18, skin);
+  const neckW = tete.parent.localToWorld(neckPos.clone());
+  bloodBurst(neckW, 110);
+  ripSound(neckW);
+  addBleeder(tete.parent, neckPos, 7, 28, Y_AXIS);          // le cou gicle par jets
+  addBleeder(clone, new THREE.Vector3(0, 0.05, 0), 8, 10);  // la tête goutte
   return e;
 }
 // ---------- Arracher le bras d'un autre joueur ----------
@@ -1187,13 +1604,20 @@ function ripPlayerArm(v, side, id) {
   root.add(clone);
   scene.add(root);
   a.upper.visible = false;             // il n'a plus ce bras
-  armless.push({ av, a, side, me: v === net.myId, until: performance.now() + ARM_REGROW });
-  const e = { id, prop, root, drop: 0, junk: true, born: performance.now() };
+  // les plaies : sur son épaule (chair, os, peau déchirée) et en haut du bras arraché
+  const skin = skinOf(a.upperMesh) || skinOf(av.bones.Torse);
+  const tdir = a.tdir || new THREE.Vector3(side === 'G' ? 1 : -1, 0, 0);
+  const wp = (a.upperRest || a.upper.position).clone().addScaledVector(tdir, 0.17);
+  const wound = addWound(a.upper.parent, wp, tdir, 0.15, skin);
+  addWound(clone, new THREE.Vector3(0, 0.01, 0), new THREE.Vector3(0, -1, 0), 0.14, skin);
+  armless.push({ av, a, side, me: v === net.myId, until: performance.now() + ARM_REGROW, wound });
+  const e = { id, prop, root, drop: 0, junk: true, born: performance.now(), flop: makeFlop([cf, ch]) };
   things.push(e);
   placeThing(e);
-  bloodBurst(shoulder, 120);
-  addBleeder(a.upper.parent, a.upper.position.clone(), 5, 25);   // l'épaule coule
-  addBleeder(root, new THREE.Vector3(), 6, 10);                   // le bras goutte
+  bloodBurst(shoulder, 90);
+  ripSound(shoulder);
+  addBleeder(a.upper.parent, wp, 6, 22, tdir);                    // l'épaule gicle par jets
+  addBleeder(clone, new THREE.Vector3(), 6, 8);                   // le bras goutte
   if (v === net.myId) {                // c'est moi : grosse secousse dans la manette de ce côté
     const i = handedness[0] === (side === 'D' ? 'right' : 'left') ? 0 : 1;
     held[i] = null;
@@ -1213,18 +1637,41 @@ function pullPlayerArm(i, h, now) {
   if (!holdsBody(i, h.v)) { if (pull.length() > 0.1) rumble(i, 0.15); return; }
   const k = Math.min(1, pull.length() / PULL_ARM);
   rumble(i, 0.1 + 0.9 * k * k);        // vibre de plus en plus fort
+  // l'épaule s'ouvre : le bras part vers ma main, la chair s'étire en filaments qui cassent
+  {
+    const s = av.size || 1, a = av.arm[h.side];
+    a.upper.parent.updateWorldMatrix(true, false);
+    const sh = a.upper.getWorldPosition(new THREE.Vector3());
+    const dir = handMeshes[i].position.clone().sub(sh);
+    if (dir.lengthSq() > 1e-6) {
+      dir.normalize();
+      const gap = (EP_R + 0.2) * s * Math.pow(k, 1.5);    // ça résiste au début, puis ça cède
+      const nb = sh.clone().addScaledVector(dir, gap);
+      a.upper.position.copy(a.upper.parent.worldToLocal(nb.clone()));
+      a.upper.updateWorldMatrix(false, true);
+      const kv = THREE.MathUtils.clamp((gap - 0.8 * EP_R * s) / ((0.2 + 0.2 * EP_R) * s), 0, 1);   // visible hors de la boule d'épaule
+      if (kv > 0) {
+        h.tear = h.tear || makeTear(0.07 * s);
+        updateTear(h.tear, sh.clone().addScaledVector(dir, 0.8 * EP_R * s), nb, kv);
+        const base = a.upper.parent, ld = toLocalDir(base, dir);
+        tearEnds(h.tear, a.upper, new THREE.Vector3(0, 0.01, 0), new THREE.Vector3(0, -1, 0), 0.14,
+          base, (a.upperRest || a.upper.position).clone().addScaledVector(ld, 0.17), ld, 0.15, skinOf(a.upperMesh));
+      }
+    }
+  }
   if (k < 1) return;
+  removeTear(h.tear); h.tear = null;
   const e = ripPlayerArm(h.v, h.side, 'parm-' + (net.myId || 'solo') + '-' + (++headCount));
   if (!e) { held[i] = null; return; }
   grabThing(i, e);
   bloodyHand(i); bloodyHand(1 - i);
   held[i].trail.push({ t: now, p: e.prop.pos.clone() });
-  popFeedback(i);
+  popFeedback(i, false);
   net.send({ t: 'parm', v: h.v, s: h.side, id: e.id, p: r3(e.prop.pos), q: r3(e.prop.quat) });
 }
 function updateArmless() {
   const now = performance.now();
-  for (let k = armless.length - 1; k >= 0; k--) if (now > armless[k].until) { armless[k].a.upper.visible = true; armless.splice(k, 1); }
+  for (let k = armless.length - 1; k >= 0; k--) if (now > armless[k].until) { armless[k].a.upper.visible = true; removeWound(armless[k].wound); armless.splice(k, 1); }
 }
 // l'autre main (pas la main i) tient-elle le corps de la victime ?
 function holdsBody(i, v) {
@@ -1257,7 +1704,7 @@ function respawnDummy() {
   DUMMY_CFG.RIGHTING = PROP_CFG.RIGHTING; DUMMY_CFG.LAY_FLAT = 0;   // il retient debout
   dummy.pos.set(...DUMMY.pos); dummy.vel.set(0, 0, 0);
   dummy.quat.setFromAxisAngle(Y_AXIS, DUMMY.yaw);
-  if (dummyTete) { dummyTete.visible = true; unstretchHead(dummyTete); }
+  if (dummyTete) { dummyTete.visible = true; unstretchHead(dummyTete); removeWound(dummyTete.userData.neckWound); dummyTete.userData.neckWound = null; }
   for (let k = headless.length - 1; k >= 0; k--) if (headless[k].tete === dummyTete) headless.splice(k, 1);
   placeThing(things[0]);
   popFeedback(0);
@@ -1302,22 +1749,37 @@ function pullHead(i, h, now) {
     return;
   }
   const k = Math.min(1, pull.length() / PULL_HEAD);
-  stretchHead(t, pull.clone().multiplyScalar(0.3));   // le cou s'étire à 30 % du geste
+  stretchHead(t, pull.clone().multiplyScalar(0.4 * k));   // le cou cède de plus en plus (jusqu'à 40 % du geste)
   rumble(i, 0.1 + 0.9 * k * k);        // vibre de plus en plus fort
+  {                                    // entre le cou et la tête, la chair s'étire en filaments qui cassent
+    const neck = t.parent.localToWorld(t.userData.rest.clone()), hp = t.getWorldPosition(new THREE.Vector3());
+    const s = h.v === 'dummy' ? 1 : (remotes.get(h.v)?.av.size || 1);
+    if (hp.distanceTo(neck) > 0.01) {
+      h.tear = h.tear || makeTear(0.08 * s);
+      updateTear(h.tear, neck, hp, k);
+      tearEnds(h.tear, t, new THREE.Vector3(0, 0.05, 0), new THREE.Vector3(0, -1, 0), 0.18,
+        t.parent, t.userData.rest.clone(), Y_AXIS, 0.17, skinOf(t.parent));
+    }
+  }
   if (k < 1) return;
+  removeTear(h.tear); h.tear = null;
   const e = popHead(t, 'head-' + (net.myId || 'solo') + '-' + (++headCount));   // elle part d'où le cou l'avait tirée
   unstretchHead(t);
   grabThing(i, e);
   bloodyHand(i); bloodyHand(1 - i);    // les deux mains : une tenait le corps
   held[i].trail.push({ t: now, p: e.prop.pos.clone() });
-  popFeedback(i);
+  popFeedback(i, false);
   net.send({ t: 'behead', v: h.v, id: e.id, p: r3(e.prop.pos), q: r3(e.prop.quat) });
   if (held[1 - i] && held[1 - i].type === 'body') held[1 - i] = null;   // le corps retombe
 }
 // les têtes repoussent ; les têtes par terre disparaissent au bout d'un moment
 function updateHeads() {
   const now = performance.now();
-  for (let k = headless.length - 1; k >= 0; k--) if (now > headless[k].until) { headless[k].tete.visible = true; headless.splice(k, 1); }
+  for (let k = headless.length - 1; k >= 0; k--) if (now > headless[k].until) {
+    const t = headless[k].tete;
+    t.visible = true; removeWound(t.userData.neckWound); t.userData.neckWound = null;
+    headless.splice(k, 1);
+  }
   updateArmless();
   for (let k = things.length - 1; k >= 0; k--) {
     const e = things[k];
@@ -1399,7 +1861,7 @@ function addRemote(id, m) {
 }
 function dropRemote(id) {
   const r = remotes.get(id);
-  if (r) { scene.remove(r.av.root); scene.remove(r.tag); remotes.delete(id); }
+  if (r) { scene.remove(r.av.root); if (r.av.crawler) scene.remove(r.av.crawler.root); scene.remove(r.tag); remotes.delete(id); }
   // ce qu'il tenait retombe
   remoteHolder.forEach((who, thingId) => {
     if (who !== id) return;
@@ -2328,7 +2790,7 @@ function updateRemotePulls() {
     let target = null;
     remotes.forEach(r => { if (r.pull && r.pull.s === a.side) target = V(r.pull.t); });
     if (target) { pullArm(a, target); a.pulledBy = true; }
-    else if (a.pulledBy) { restArm(a); a.pulledBy = null; }
+    else if (a.pulledBy) { clearTear(a); restArm(a); a.pulledBy = null; }
   }
 }
 
@@ -2504,6 +2966,53 @@ const torchFlames = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([sx, sz]) => {
   scene.add(f);
   return f;
 });
+// le bouton QUITTER : un gros bouton rouge sur un poteau, là où était le portail ; on le tape avec la main
+// → on quitte la salle Be the monster et on revient au clavier du lobby
+const QUIT_BTN = { x: CX, z: CZ + 8.6, top: 1.05, half: 0.22 };
+{
+  const stand = new THREE.Mesh(new THREE.BoxGeometry(0.5, QUIT_BTN.top - 0.1, 0.5), new THREE.MeshStandardMaterial({ color: 0x3b2a1e }));
+  stand.position.set(QUIT_BTN.x, (QUIT_BTN.top - 0.1) / 2, QUIT_BTN.z);
+  scene.add(stand);
+  solids.push(solidOf([QUIT_BTN.x, (QUIT_BTN.top - 0.1) / 2, QUIT_BTN.z, 0.5, QUIT_BTN.top - 0.1, 0.5, '#000', '#000'], THREE.Vector3));
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.fillStyle = '#c92a2a'; g.fillRect(0, 0, 256, 64);
+  g.fillStyle = '#fff'; g.font = `22px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('QUITTER', 128, 34);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.25), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), side: THREE.DoubleSide }));
+  sign.position.set(QUIT_BTN.x, QUIT_BTN.top + 0.45, QUIT_BTN.z);
+  sign.rotation.y = Math.PI;                 // lisible depuis le camp (on le regarde depuis le totem)
+  scene.add(sign);
+  document.fonts?.ready.then(() => { g.fillStyle = '#c92a2a'; g.fillRect(0, 0, 256, 64); g.fillStyle = '#fff'; g.fillText('QUITTER', 128, 34); sign.material.map.needsUpdate = true; });
+}
+const quitButton = new THREE.Mesh(new THREE.BoxGeometry(QUIT_BTN.half * 2, 0.1, QUIT_BTN.half * 2), new THREE.MeshStandardMaterial({ color: 0xe03131, emissive: 0x400000 }));
+quitButton.position.set(QUIT_BTN.x, QUIT_BTN.top - 0.05, QUIT_BTN.z);
+scene.add(quitButton);
+let quitDown = 0;
+// quitter Be the monster : on sort de la salle, on redevient normal, on retourne au clavier, les portails reviennent
+function quitMonster() {
+  net.leave();
+  TAG.mode = 'infection'; TAG.phase = 'wait'; TAG.it.clear(); TAG.dead.clear(); TAG.round = 0; TAG.win = null;
+  tagSeen.round = 0; tagSeen.phase = 'wait'; padVote = { v: null, m: null };
+  typed = ''; codeFresh = true; publicN = 0;
+  if (ME.look !== 'base') applyMyLook('base');
+  refreshTagColors();
+  teleportTo([-1.95, 0, -0.6]);
+  applyModeUI();
+  drawBoard();
+  toast('TU AS QUITTE BE THE MONSTER', '#ffd43b', 2500);
+}
+// chaque image : une main posée sur le bouton → on quitte (une seule fois, il faut retirer la main)
+function checkQuit(now) {
+  if (TAG.mode !== 'monster') return;
+  const pressed = handMeshes.some(m => {
+    const p = m.position;
+    return Math.abs(p.x - QUIT_BTN.x) < QUIT_BTN.half + 0.05 && Math.abs(p.z - QUIT_BTN.z) < QUIT_BTN.half + 0.05
+      && p.y < QUIT_BTN.top + HAND_RADIUS * playerSize + 0.06 && p.y > QUIT_BTN.top - 0.2;
+  });
+  quitButton.position.y = QUIT_BTN.top - (pressed ? 0.09 : 0.05);
+  if (pressed && !quitDown) { quitDown = now; buzz(0.6, 80); quitMonster(); }
+  if (!pressed) quitDown = 0;
+}
 // les 4 écrans du totem (la même image sur les 4 faces)
 const campCanvas = document.createElement('canvas');
 campCanvas.width = 512; campCanvas.height = 512;
@@ -2567,6 +3076,7 @@ function antreSigns() {
 let padVote = { v: null, m: null };
 function checkPads(now) {
   torchFlames.forEach((f, i) => f.scale.set(1, 0.85 + 0.3 * Math.abs(Math.sin(now / 130 + i * 1.7)), 1));   // les flammes dansent
+  checkQuit(now);
   const voting = votingKind();
   if (!net.online() || !voting || deadUntil) return;
   const h = myHead(), half = CAMP.PAD / 2;
@@ -2596,7 +3106,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 31;
+const GAME_VERSION = 35;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -2714,6 +3224,7 @@ function pressKey(label) {
   else if (label === 'OPTION 2') { if (canPickLook()) applyMyLook('big'); }
   else if (label === 'MODE MONSTER') { pickedMode = 'monster'; applyModeUI(); }
   else if (label === 'MODE INFECTION') { pickedMode = 'infection'; applyModeUI(); }
+  else if (label === 'QUITTER') { if (TAG.mode === 'monster') quitMonster(); }   // (tests : comme taper le bouton rouge du camp)
   else if (label.startsWith('VOTE ')) { const o = campPads.flatMap(p => [p.m, p.v]).find(x => 'VOTE ' + x.val.toUpperCase() === label); if (o) myVote(o.kind, o.val); }   // (tests : comme marcher sur une dalle)
   drawScreen();
 }
@@ -2722,6 +3233,7 @@ function pressKey(label) {
 // Infection : tout le monde a la même taille (OPTION 1 et 2 disparaissent) ; Monster : on choisit (OPTION 2 = grand monstre)
 function applyModeUI() {
   const monster = TAG.mode === 'monster';           // le mode de la salle où je suis
+  setPortals(!monster);                             // pas de portails en Be the monster
   keys.forEach(k => {
     if (k.label === 'OPTION 1' || k.label === 'OPTION 2') k.mesh.visible = canPickLook();   // tout seul en Be the monster
     if (k.label === 'MODE MONSTER') k.mesh.material.color.set(pickedMode === 'monster' ? 0xffffff : 0x666666);   // le bouton choisi est éclairé
@@ -2884,7 +3396,8 @@ if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyL
   canShift, myVote, campPads, drawAntreBoard, goAntre, rig, MAP4, applyModeUI });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
-if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance });
+if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
+  pullArm, ripArm, clearTear, makeTear, updateTear, removeTear, stretchHead, unstretchHead, get dummyTete() { return dummyTete; }, dummy, drops, splats });
   Object.defineProperty(window.dbg, 'deadUntil', { get: () => deadUntil }); Object.defineProperty(window.dbg, 'carriedBy', { get: () => carriedBy }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
@@ -2928,10 +3441,10 @@ const portals = PORTALS.map(p => {
   g.fillText(p.label, 128, 34);
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(p.w + 0.8, (p.w + 0.8) / 4), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), side: THREE.DoubleSide }));
   sign.position.set(p.x, p.h + 0.75, p.z);
-  scene.add(sign);
+  portalGroup.add(sign);
   const glow = new THREE.Mesh(new THREE.PlaneGeometry(p.w, p.h), new THREE.MeshBasicMaterial({ color: p.color, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }));
   glow.position.set(p.x, p.h / 2, p.z);
-  scene.add(glow);
+  portalGroup.add(glow);
   return { ...p, glow };
 });
 let portalReady = 0;
@@ -2964,7 +3477,7 @@ let skyZone = 'lobby';
 function updatePortals(t) {
   const head = camera.position.clone().multiplyScalar(playerSize).add(phys.S.rig);
   portals.forEach(p => { p.glow.material.opacity = 0.4 + 0.2 * Math.sin(t * 3); });
-  if (t > portalReady && !deadUntil && !carriedBy) for (const p of portals) {
+  if (portalsOn && t > portalReady && !deadUntil && !carriedBy) for (const p of portals) {
     if (Math.abs(head.x - p.x) < p.w / 2 && Math.abs(head.z - p.z) < 0.5 && head.y > 0 && head.y < p.h + 0.3) {
       teleportTo(p.to); portalReady = t + 1.5; break;
     }
@@ -3021,6 +3534,7 @@ function frame() {
   if (!frozen) things.forEach(e => e.prop.step(DET ? 1 / 60 : dt));
   updateRemotes(dt);
   things.forEach(placeThing);
+  updateFlops(DET && demo ? 1 / 60 : Math.min(dt, 0.05));   // les membres arrachés pendent et ballottent
   updatePulls(now);
   updateRemotePulls();
   updateHeads();

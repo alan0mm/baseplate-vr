@@ -387,10 +387,12 @@ export const PORTALS = [
   { x: MAP3.x, z: MAP3.z + 17.2, w: 2, h: 2.6, to: [-9, 0, -0.4], label: 'LOBBY', color: '#7048e8' },
   { x: MAP4.x, z: MAP4.z + 8.6, w: 2, h: 2.6, to: [-1.95, 0, -0.6], label: 'LOBBY', color: '#7048e8' },   // retour au clavier
 ];
+// les cadres des portails ne font pas partie de la carte fixe : ils disparaissent en Be the monster
+export const PORTAL_BLOCKS = [];
 PORTALS.forEach(p => {
-  add(p.x - p.w / 2 - 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, GOLD);              // montants
-  add(p.x + p.w / 2 + 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, GOLD);
-  add(p.x, p.h + 0.2, p.z, p.w + 0.8, 0.4, 0.4, GOLD);                       // linteau
+  PORTAL_BLOCKS.push([p.x - p.w / 2 - 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, ...GOLD]);   // montants
+  PORTAL_BLOCKS.push([p.x + p.w / 2 + 0.2, p.h / 2, p.z, 0.4, p.h, 0.4, ...GOLD]);
+  PORTAL_BLOCKS.push([p.x, p.h + 0.2, p.z, p.w + 0.8, 0.4, 0.4, ...GOLD]);            // linteau
 });
 
 // ---------- Le mannequin (un gorille debout dans le lobby, qu'on peut attraper) ----------
