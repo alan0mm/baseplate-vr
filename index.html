@@ -2448,13 +2448,14 @@ function updateDeath() {
       if (!blackout.userData.respawned) {
         phys.respawn(); blackout.userData.respawned = true;
         // Be the monster : les morts attendent au Camp… sauf dans LA HORDE, où ils reviennent dans la map en monstre
-        if (TAG.mode === 'monster' && net.online()) {
+        if (revivePos && TAG.phase === 'play') { teleportTo(revivePos); }       // un healer m'a ranimé
+        else if (TAG.mode === 'monster' && net.online()) {
           if (TAG.phase === 'play' && iAmMonster() && inRound()) { applyMyLook('big'); teleportTo(randomSpot(TAG.map)); }
           else teleportTo(antreSpot());
         }
       }
       blackout.material.opacity = Math.max(0, 1 + left / 400);                         // puis s'en va doucement
-      if (left <= -400) { deadUntil = 0; blackout.visible = false; blackout.userData.respawned = false; }
+      if (left <= -400) { revivePos = null; deadUntil = 0; blackout.visible = false; blackout.userData.respawned = false; }
     }
   }
   if (dummyRespawnAt && now > dummyRespawnAt) { dummyRespawnAt = 0; respawnDummy(); }
@@ -2521,7 +2522,9 @@ function updateHeads() {
   const c = renderer.xr.getController(i);
   c.addEventListener('connected', e => { inputSources[i] = e.data; });
   c.addEventListener('disconnected', () => { inputSources[i] = null; });
-  c.addEventListener('selectstart', () => tryGrab(i));
+  c.addEventListener('selectstart', () => { if (toolHand === i) useTool(i); else tryGrab(i); });
+  c.addEventListener('squeezestart', () => takeTool(i));
+  c.addEventListener('squeezeend', () => { if (toolHand === i) toolHand = -1; });
   c.addEventListener('selectend', () => releaseGrab(i));
 });
 
@@ -2582,6 +2585,9 @@ function allowMsg(m, from) {
       r.screamAt = now;
       return true;
     }
+    case 'role': return ROLES.includes(m.r);
+    case 'shot': return isNums(m.o, 3) && isNums(m.d, 3) && (m.hit === null || typeof m.hit === 'string') && mayShoot(from);
+    case 'revive': case 'loot': case 'heal': return typeof m.v === 'string';
     case 'escape': case 'eaten': case 'tagreq': case 'died': case 'mvote': return true;
     default: return false;
   }
@@ -2632,7 +2638,7 @@ function addRemote(id, m) {
 }
 function dropRemote(id) {
   const r = remotes.get(id);
-  if (r) { scene.remove(r.av.root); if (r.av.crawler) scene.remove(r.av.crawler.root); scene.remove(r.tag); if (r.beam) scene.remove(r.beam); remotes.delete(id); }
+  if (r) { scene.remove(r.av.root); if (r.av.crawler) scene.remove(r.av.crawler.root); scene.remove(r.tag); if (r.tool) scene.remove(r.tool.g); if (r.beam) scene.remove(r.beam); remotes.delete(id); }
   // ce qu'il tenait retombe
   remoteHolder.forEach((who, thingId) => {
     if (who !== id) return;
@@ -2724,8 +2730,26 @@ function onNet(m) {
     buzz(1, STUN_MS);
   } else if (m.t === 'eaten') {                 // un gorille s'est fait manger par la Gueule : il disparaît jusqu'à sa réapparition
     const r = remotes.get(from);
+    if (net.isHost) eatenIds.add(from);
     if (r && r.av.root.visible) { bloodBurst(r.head, 140); ripSound(r.head); r.av.root.visible = false; halved.push({ av: r.av, until: performance.now() + RESPAWN_DELAY + 300 }); }
     for (let i = 0; i < 2; i++) if (held[i] && held[i].v === from) held[i] = null;
+  } else if (m.t === 'role') {
+    if (net.isHost) hostRole(from, m.r);
+  } else if (m.t === 'shot') {
+    shotFx(V(m.o), V(m.d), m.hit);
+    if (net.isHost) hostShot(from, m.hit);
+  } else if (m.t === 'shotres') {
+    applyShot(m);
+  } else if (m.t === 'revive') {
+    if (net.isHost) hostRevive(from, m.v);
+  } else if (m.t === 'loot') {
+    if (net.isHost) hostLoot(from, m.v);
+  } else if (m.t === 'heal') {
+    if (net.isHost) hostHeal(from, m.v);
+  } else if (m.t === 'revived') {
+    if (m.v === net.myId) reviveMe(m.p);
+  } else if (m.t === 'healed') {
+    healArms(m.v);
   } else if (m.t === 'scream') {                // la Gueule crie : tout le monde l'entend
     const r = remotes.get(from);
     if (r) { screamSound(r.head); buzz(0.6, 500); }
@@ -2789,7 +2813,7 @@ setInterval(() => {
   if (!net.online()) return;
   const msg = {
     t: 's', n: ME.name, c: ME.color,
-    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : playerSize === SHIFT_SIZE ? 'disg' : 'base', lp: myLamp ? 1 : 0, wn: WINS.w, ms: WINS.skin,
+    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : playerSize === SHIFT_SIZE ? 'disg' : 'base', lp: myLamp ? 1 : 0, th: toolHand < 0 ? '' : handedness[toolHand] === 'right' ? 'D' : 'G', wn: WINS.w, ms: WINS.skin,
     v: r3(sentVel()),              // ma vitesse : les autres devinent où je suis entre deux messages
     hands: myHands().map(h => ({ s: h.side, p: r3(h.ball), q: r3(h.gripQ), f: h.f })),
     hold: [], pull: null,
@@ -2813,6 +2837,7 @@ const TAG_GRACE = 3000, TAG_END = 5000, TAG_REACH = 0.22;
 let pickedMode = /^(monster|infection)$/.test(new URLSearchParams(location.search).get('mode') || '') ? new URLSearchParams(location.search).get('mode') : 'infection';
 const TAG = { mode: 'infection', round: 0, phase: 'wait', it: new Set(), graceUntil: 0, endUntil: 0, last: null, sentAt: 0,
   roundStart: 0, roundEndAt: 0, win: null, stats: new Map(), scores: [], warned: new Set(),
+  roles: new Map(), corpses: new Map(),   // Be the monster : le rôle de chacun (voir LES ROLES) et les corps par terre
   dead: new Set(), lastMonster: null,     // Be the monster : les gorilles morts pendant la manche
   variant: 'one', map: 'foret', votes: new Map(), vc: Array(8).fill(0), players: new Set(), step: 'map' };
 // Be the monster : les 4 maps et les 4 modes (on vote au Camp)
@@ -2891,6 +2916,7 @@ function monsterTick(now, ids) {
   }
   if (TAG.phase === 'lobby' && now > TAG.endUntil) {
     TAG.round++; TAG.phase = 'play'; TAG.last = null; TAG.win = null; TAG.dead = new Set();
+    TAG.roles = new Map(); TAG.corpses = new Map(); eatenIds.clear();
     TAG.players = new Set(ids);                        // ceux qui arrivent pendant la manche attendent dans l'Antre
     // le(s) monstre(s) au hasard, si possible pas le même que la dernière fois ; 2 MONSTRES : à partir de 3 joueurs
     const pool = ids.filter(id => id !== TAG.lastMonster).sort(() => Math.random() - 0.5);
@@ -2957,21 +2983,30 @@ function sendTagState(now) {
   TAG.sentAt = now;
   const m = { t: 'tagst', mode: TAG.mode, round: TAG.round, phase: TAG.phase, it: [...TAG.it], grace: Math.max(0, TAG.graceUntil - now),
     end: Math.max(0, TAG.endUntil - now), last: TAG.last, left: Math.max(0, TAG.roundEndAt - now), win: TAG.win, sc: scoreList(),
-    dead: [...TAG.dead], vr: TAG.variant, mp: TAG.map, vc: TAG.vc, pl: [...TAG.players], st: TAG.step };
+    dead: [...TAG.dead], vr: TAG.variant, mp: TAG.map, vc: TAG.vc, pl: [...TAG.players], st: TAG.step,
+    ro: [...TAG.roles].map(([id, x]) => [id, x.r, x.ammo, x.used ? 1 : 0, Math.max(0, x.shotAt + SHOT_WAIT - now)]), cp: [...TAG.corpses].map(([id, c]) => [id, ...c]) };
   applyTagState(m);                 // l'hôte s'applique son propre état…
   net.send(m);                      // …et l'envoie à tous
 }
 // (hôte) Be the monster : un gorille est mort (décapité par le monstre)
-function hostDead(v, now = performance.now()) {
+// gun = l'id du shérif, si c'est une balle qui l'a tué
+function hostDead(v, now = performance.now(), gun = null) {
   if (TAG.mode !== 'monster' || TAG.phase !== 'play' || TAG.it.has(v) || TAG.dead.has(v) || !roomIds().includes(v)) return;
   // le tueur : le monstre dont la tête est la plus près de la victime
   const headOf = id => id === net.myId ? myHead() : remotes.get(id)?.head;
   const vh = headOf(v);
-  const by = [...TAG.it].sort((a, b) => (headOf(a) && vh ? headOf(a).distanceTo(vh) : 99) - (headOf(b) && vh ? headOf(b).distanceTo(vh) : 99))[0];
+  const by = gun || [...TAG.it].sort((a, b) => (headOf(a) && vh ? headOf(a).distanceTo(vh) : 99) - (headOf(b) && vh ? headOf(b).distanceTo(vh) : 99))[0];
   if (TAG.variant === 'horde') TAG.it.add(v);          // LA HORDE : il revient… en monstre
-  else TAG.dead.add(v);
+  else {
+    TAG.dead.add(v);
+    // son corps reste par terre (sauf si la Gueule l'a mangé : il n'y a plus de corps)
+    if (!eatenIds.delete(v) && vh) {
+      const fl = floorUnder(vh), f = new THREE.Vector3(0, 0, -1).applyQuaternion(v === net.myId ? camera.quaternion : remotes.get(v).headQ);
+      TAG.corpses.set(v, [...r3(new THREE.Vector3(vh.x, fl > -Infinity ? fl : vh.y - 1, vh.z)), Math.atan2(f.x, f.z) || 0]);
+    }
+  }
   TAG.last = { by, v, round: TAG.round };
-  statOf(TAG.last.by).tags++;                                    // le monstre compte ses victimes
+  if (!gun) statOf(TAG.last.by).tags++;                                    // le monstre compte ses victimes
   const sv = statOf(v); sv.best = Math.max(sv.best, now - TAG.roundStart);
   sendTagState(now);
 }
@@ -3000,6 +3035,8 @@ function applyTagState(m) {
     TAG.vc = Array.isArray(m.vc) && m.vc.length === 8 ? m.vc.map(n => +n || 0) : Array(8).fill(0);
     TAG.players = new Set(Array.isArray(m.pl) ? m.pl.filter(x => typeof x === 'string') : []);
     TAG.it = new Set(m.it.filter(x => typeof x === 'string'));
+    TAG.roles = new Map((Array.isArray(m.ro) ? m.ro : []).filter(x => Array.isArray(x) && ROLES.includes(x[1])).map(([id, r, ammo, used, wait]) => [id, { r, ammo: +ammo || 0, used: !!used, shotAt: now - SHOT_WAIT + (+wait || 0) }]));
+    TAG.corpses = new Map((Array.isArray(m.cp) ? m.cp : []).filter(x => Array.isArray(x) && isNums(x.slice(1), 4)).map(([id, ...c]) => [id, c]));
     TAG.graceUntil = now + (+m.grace || 0); TAG.endUntil = now + (+m.end || 0);
     TAG.last = m.last && typeof m.last.v === 'string' ? m.last : null;
     TAG.roundEndAt = now + (+m.left || 0);
@@ -3053,6 +3090,7 @@ const MAP_ARRIVAL = { foret: [MAP3.x, 0, MAP3.z + 14.5 * MAP_K], terrier: [MAP2.
   ruines: [MAP5.x, 0, MAP5.z + 14.5 * MAP_K], chantier: [MAP6.x, 0, MAP6.z + 14.5 * MAP_K] };
 const inRound = (id = net.myId) => TAG.players.has(id);
 function startMonsterRound() {
+  offerRoles();
   if (!inRound()) return;                              // arrivé pendant la manche : on attend dans l'Antre
   const map = TAG.map, [ax, , az] = MAP_ARRIVAL[map];
   if (TAG.variant === 'shape') {
@@ -3590,17 +3628,21 @@ camera.add(cryHud);
 let cryShown = '';
 function drawCry(now) {
   let text, color, k;
-  if (monsterAsleep()) { text = 'TU DORS ENCORE...'; color = '#868e96'; k = 0; }
+  if (now < gunStunUntil) { text = 'ASSOMME !'; color = '#ffd43b'; k = (gunStunUntil - now) / GUN_STUN; }
+  else if (monsterAsleep()) { text = 'TU DORS ENCORE...'; color = '#868e96'; k = 0; }
   else if (now < screamUntil) { text = 'CRI : ' + Math.ceil((screamUntil - now) / 1000) + ' S'; color = '#ff4d4d'; k = (screamUntil - now) / SCREAM_TIME; }
   else if (now < screamReadyAt) { text = 'RECHARGE : ' + Math.ceil((screamReadyAt - now) / 1000) + ' S'; color = '#ffd43b'; k = 1 - (screamReadyAt - now) / SCREAM_COOLDOWN; }
   else { text = 'CRI PRET : BOUTON A'; color = '#69db7c'; k = 1; }
+  drawBar(text, color, k);
+}
+function drawBar(text, color, k) {
   const key = text + Math.round(k * 100);
   if (key === cryShown) return;
   cryShown = key;
   const g = cryCanvas.getContext('2d');
   g.clearRect(0, 0, 768, 128);
   g.fillStyle = 'rgba(0,0,0,0.65)'; g.fillRect(0, 0, 768, 128);
-  g.fillStyle = color; g.font = `32px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = color; g.font = `${Math.min(32, Math.floor(730 / text.length))}px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(text, 384, 46);
   g.fillStyle = '#343a40'; g.fillRect(24, 86, 720, 26);
   g.fillStyle = color; g.fillRect(24, 86, 720 * THREE.MathUtils.clamp(k, 0, 1), 26);
@@ -3689,6 +3731,425 @@ function updateWaves() {
   waveUni.uWaveOn.value = any ? 1 : 0;
 }
 
+// ---------- LES ROLES (Be the monster) : HEALER ou SHERIF, choisi au début de chaque manche ----------
+// L'objet est accroché à la hanche droite : on le prend avec la gâchette du côté (grip), on le lâche → il y retourne.
+// HEALER : son bandage touche un gorille (ou lui-même) → ses bras repoussent ; il touche un corps → il le ranime,
+//   mais alors le bandage disparaît pour le reste de la manche.
+// SHERIF : 3 balles par manche, une toutes les 15 s (gâchette). Sur un monstre : assommé. Sur le shapeshifter déguisé :
+//   il meurt et la manche est gagnée. Sur un vrai gorille : le gorille ET le shérif meurent. Plus de balle → il prend
+//   celles d'un shérif mort. (Le shapeshifter a un rôle aussi, mais son objet est faux.)
+// C'est l'hôte qui décide de tout (TAG.roles, TAG.corpses).
+const ROLES = ['heal', 'sher'];
+const SHOT_WAIT = 15000, AMMO = 3, GUN_STUN = 3000, GUN_RANGE = 60;
+const ROLE_TIME = 12000;                // ms pour choisir (après : au hasard)
+const HIP_REACH = 0.28, TOUCH = 0.8;    // m
+const eatenIds = new Set();             // (hôte) ceux que la Gueule vient de manger
+let toolHand = -1;                      // la main qui tient mon objet (-1 = à la hanche)
+let revivePos = null, gunStunUntil = 0, roleUntil = 0, rolePicked = false, myShotAt = -1e9;
+const isAlive = id => TAG.mode === 'monster' && TAG.phase === 'play' && TAG.players.has(id) && !TAG.dead.has(id) && roomIds().includes(id);
+const roleOf = id => TAG.mode === 'monster' && TAG.phase === 'play' ? TAG.roles.get(id) || null : null;
+const isFake = id => TAG.it.has(id);    // le shapeshifter : son objet ne marche pas
+const headOfId = id => id === net.myId ? myHead() : remotes.get(id)?.head;
+
+// --- (hôte) les décisions
+function hostRole(id, r) {
+  if (TAG.mode !== 'monster' || TAG.phase !== 'play' || !TAG.players.has(id) || TAG.roles.has(id) || !ROLES.includes(r)) return;
+  if (TAG.it.has(id) && TAG.variant !== 'shape') return;
+  TAG.roles.set(id, { r, ammo: r === 'sher' ? AMMO : 0, used: false, shotAt: -1e9 });
+  sendTagState(performance.now());
+}
+function mayShoot(id) {
+  const x = roleOf(id), now = performance.now();
+  return !!x && x.r === 'sher' && isAlive(id) && !isFake(id) && x.ammo > 0 && now >= TAG.graceUntil && now - x.shotAt > SHOT_WAIT - 500;
+}
+function hostShot(id, hit) {
+  if (!mayShoot(id)) return;
+  const x = TAG.roles.get(id), now = performance.now();
+  x.ammo--; x.shotAt = now;
+  let res = null;
+  if (hit && hit !== id && isAlive(hit)) {
+    if (!TAG.it.has(hit)) {                              // un vrai gorille : les deux meurent
+      res = { k: 'die', v: [hit, id] };
+      hostDead(hit, now, id); hostDead(id, now, id);
+    } else if (TAG.variant === 'shape' && (hit === net.myId ? ME.look : remotes.get(hit).av.look) !== 'big') {
+      res = { k: 'die', v: [hit] };                      // le shapeshifter déguisé : il meurt, les gorilles gagnent
+      TAG.players.forEach(p => { if (isAlive(p) && !TAG.it.has(p)) { const s = statOf(p); s.wins++; s.best = Math.max(s.best, now - TAG.roundStart); } });
+      TAG.phase = 'end'; TAG.win = 'surv'; TAG.endUntil = now + TAG_END;
+    } else res = { k: 'stun', v: [hit] };
+  }
+  sendTagState(now);
+  if (res) { res.t = 'shotres'; net.send(res); applyShot(res); }
+}
+const nearCorpse = (id, v) => { const c = TAG.corpses.get(v), h = headOfId(id); return !!c && !!h && TAG.dead.has(v) && Math.hypot(h.x - c[0], h.y - c[1], h.z - c[2]) < 4; };
+function hostRevive(id, v) {
+  const x = roleOf(id);
+  if (!x || x.r !== 'heal' || x.used || !isAlive(id) || isFake(id) || !roomIds().includes(v) || !nearCorpse(id, v)) return;
+  x.used = true;
+  const p = TAG.corpses.get(v).slice(0, 3);
+  TAG.dead.delete(v); TAG.corpses.delete(v);
+  TAG.last = null;
+  sendTagState(performance.now());
+  net.send({ t: 'revived', v, p });
+  if (v === net.myId) reviveMe(p);
+}
+function hostLoot(id, v) {
+  const x = roleOf(id), y = roleOf(v);
+  if (!x || !y || x.r !== 'sher' || y.r !== 'sher' || x.ammo > 0 || y.ammo <= 0 || !isAlive(id) || isFake(id) || !nearCorpse(id, v)) return;
+  x.ammo = y.ammo; y.ammo = 0;
+  sendTagState(performance.now());
+}
+function hostHeal(id, v) {
+  const x = roleOf(id), a = headOfId(id), b = headOfId(v);
+  if (!x || x.r !== 'heal' || x.used || !isAlive(id) || isFake(id) || !isAlive(v) || !a || !b || a.distanceTo(b) > 4) return;
+  net.send({ t: 'healed', v });
+  healArms(v);
+}
+
+// --- ce qui m'arrive
+function reviveMe(p) {
+  if (!isNums(p, 3)) return;
+  if (ME.look !== 'base') applyMyLook('base');
+  TAG.dead.delete(net.myId);
+  if (deadUntil && performance.now() < deadUntil) revivePos = p;   // encore dans le noir : j'irai là en me réveillant
+  else teleportTo(p);
+  buzz(0.8, 300); tagSound('start');
+}
+// les bras arrachés repoussent tout de suite
+function healArms(v) {
+  const av = playerAv(v);
+  if (!av) return;
+  armless.forEach(x => { if (x.av === av) x.until = 0; });
+  if (v === net.myId) buzz(0.5, 200);
+}
+// le résultat d'une balle (décidé par l'hôte)
+function applyShot(m) {
+  if (!Array.isArray(m.v)) return;
+  for (const v of m.v) {
+    if (v === net.myId) {
+      if (m.k === 'stun') {
+        stunUntil = gunStunUntil = performance.now() + GUN_STUN;
+        [0, 1].forEach(i => { if (held[i] && held[i].type !== 'prop') { if (held[i].type === 'head') unstretchHead(victimTete(held[i].v)); removeTear(held[i].tear); held[i] = null; } });
+        buzz(1, 800);
+      } else if (!deadUntil) { bloodBurst(myHead(), 60); carriedBy = null; loseMyHead(); }
+    } else if (m.k !== 'stun') {
+      const r = remotes.get(v);
+      if (r && !r.rag) { bloodBurst(r.head, 90); squishSound(r.head); startRagdoll(r); }
+    }
+  }
+}
+
+// --- les objets (pistolet, bandage)
+const toolMat = (c, metal = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: metal ? 0.35 : 0.8, metalness: metal });
+const GUN_DARK = toolMat(0x3b4048, 0.6), GUN_WOOD = toolMat(0x7a4a24), BAND_WHITE = toolMat(0xf4f1ea), BAND_RED = toolMat(0xd62828);
+// un morceau : forme, matière, position ; tout pointe vers -z (l'avant)
+function part(g, geo, mat, x, y, z, rx = 0, rz = 0) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, 0, rz); m.castShadow = true; g.add(m); return m; }
+const GUN_GEO = { barrel: new THREE.CylinderGeometry(0.014, 0.016, 0.17, 12), frame: new THREE.BoxGeometry(0.032, 0.05, 0.1), drum: new THREE.CylinderGeometry(0.028, 0.028, 0.05, 10), grip: new THREE.BoxGeometry(0.03, 0.1, 0.042) };
+const BAND_GEO = { roll: new THREE.CylinderGeometry(0.055, 0.055, 0.075, 20), core: new THREE.CylinderGeometry(0.018, 0.018, 0.08, 12), a: new THREE.BoxGeometry(0.014, 0.004, 0.05), b: new THREE.BoxGeometry(0.05, 0.004, 0.014), tail: new THREE.BoxGeometry(0.075, 0.1, 0.005) };
+function makeTool(kind) {
+  const g = new THREE.Group();
+  if (kind === 'sher') {
+    part(g, GUN_GEO.barrel, GUN_DARK, 0, 0.035, -0.15, Math.PI / 2);
+    part(g, GUN_GEO.frame, GUN_DARK, 0, 0.02, -0.03);
+    part(g, GUN_GEO.drum, GUN_DARK, 0, 0.03, -0.045, Math.PI / 2);
+    part(g, GUN_GEO.grip, GUN_WOOD, 0, -0.045, 0.03, 0.35);
+  } else {
+    part(g, BAND_GEO.roll, BAND_WHITE, 0, 0, 0, 0, Math.PI / 2);
+    part(g, BAND_GEO.core, GUN_WOOD, 0, 0, 0, 0, Math.PI / 2);
+    part(g, BAND_GEO.tail, BAND_WHITE, 0, -0.06, -0.053);
+    part(g, BAND_GEO.a, BAND_RED, 0, 0.056, 0); part(g, BAND_GEO.b, BAND_RED, 0, 0.056, 0);
+  }
+  scene.add(g);
+  return { kind, g };
+}
+// la hanche droite de quelqu'un, d'après sa tête
+const _hf = new THREE.Vector3();
+function hipOf(head, headQ, s = 1) {
+  _hf.set(0, 0, -1).applyQuaternion(headQ).setY(0);
+  if (_hf.lengthSq() < 1e-6) _hf.set(0, 0, -1);
+  _hf.normalize();
+  const yaw = Math.atan2(-_hf.x, -_hf.z);
+  return { p: new THREE.Vector3(0.21 * s, -0.38 * s, EYES_FORWARD * AVATAR_SCALE * s - 0.04 * s).applyAxisAngle(Y_AXIS, yaw).add(head), yaw };
+}
+const AIM_Q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, -1), LAMP_DIR_GUN());
+function LAMP_DIR_GUN() { return new THREE.Vector3(0, -0.3, -1).normalize(); }   // vers où pointe la main (comme la lampe)
+const DOWN_Q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+// pose l'objet de quelqu'un : dans sa main, ou à sa hanche (le canon vers le bas)
+function placeTool(t, head, headQ, s, hand) {
+  t.g.visible = true;
+  t.g.scale.setScalar(s * 1.35);
+  if (hand) { t.g.quaternion.copy(hand.gripQ).multiply(AIM_Q); t.g.position.set(0, 0.03 * s, -0.07 * s).applyQuaternion(t.g.quaternion).add(hand.ball); return; }
+  const h = hipOf(head, headQ, s);
+  t.g.position.copy(h.p);
+  t.g.quaternion.setFromAxisAngle(Y_AXIS, h.yaw);
+  if (t.kind === 'sher') t.g.quaternion.multiply(DOWN_Q);
+}
+// o.tool = l'objet affiché (créé, changé ou caché selon le rôle)
+function showTool(o, role) {
+  const kind = role && !(role.r === 'heal' && role.used) ? role.r : null;
+  if (o.tool && o.tool.kind !== kind) { scene.remove(o.tool.g); o.tool = null; }
+  if (kind && !o.tool) o.tool = makeTool(kind);
+  return o.tool;
+}
+const myTool = {};
+const laser = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 8, 6).translate(0, 4, 0).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
+laser.visible = false; laser.frustumCulled = false; scene.add(laser);
+
+// --- mes gestes
+const canUse = () => { const x = roleOf(net.myId); return x && isAlive(net.myId) && !deadUntil && ME.look !== 'big' && !(x.r === 'heal' && x.used) ? x : null; };
+function takeTool(i) {
+  if (!canUse() || held[i] || myArmGone(i)) return;
+  if (handMeshes[i].position.distanceTo(hipOf(myHead(), camera.quaternion, playerSize).p) > HIP_REACH * playerSize + 0.05) return;
+  toolHand = i;
+  buzz(0.4, 60);
+}
+function useTool(i) { const x = canUse(); if (x && x.r === 'sher') shoot(i); }
+// la distance du premier bloc sur le rayon (o, d)
+function wallDist(o, d, max) {
+  let best = max;
+  for (const b of solids) {
+    let t0 = 0, t1 = best;
+    for (const a of ['x', 'y', 'z']) {
+      if (Math.abs(d[a]) < 1e-9) { if (o[a] < b.min[a] || o[a] > b.max[a]) { t1 = -1; break; } continue; }
+      const u = (b.min[a] - o[a]) / d[a], v = (b.max[a] - o[a]) / d[a];
+      t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v));
+      if (t0 > t1) break;
+    }
+    if (t0 <= t1 && t0 < best) best = t0;
+  }
+  return best;
+}
+// qui est touché ? (le premier joueur sur le rayon, s'il n'y a pas de mur devant)
+function rayPlayer(o, d) {
+  let best = wallDist(o, d, GUN_RANGE), who = null;
+  const tmp = new THREE.Vector3();
+  remotes.forEach((r, id) => {
+    if (!isAlive(id) || r.rag) return;
+    const s = r.av.size || 1, c = r.av.crawlerOn && r.av.crawler;
+    const balls = [[r.head, 0.2 * s], [r.head.clone().add(new THREE.Vector3(0, -CFG.BODY_DROP * s, 0)), 0.27 * s]];
+    if (c) ['Head', 'Chest', 'Spine', 'Hips'].forEach(n => { if (c.bones[n]) balls.push([c.bones[n].getWorldPosition(new THREE.Vector3()), 0.4 * Math.max(s, 0.6)]); });
+    for (const [p, rad] of balls) {
+      const t = tmp.copy(p).sub(o).dot(d);
+      if (t < 0 || t - rad > best) continue;
+      if (tmp.copy(o).addScaledVector(d, t).distanceTo(p) <= rad) { best = t; who = id; }
+    }
+  });
+  return { who, dist: best };
+}
+function aimOf(i) { return new THREE.Vector3(0, 0, -1).applyQuaternion(grips[i].getWorldQuaternion(new THREE.Quaternion()).multiply(AIM_Q)); }
+function shoot(i) {
+  const x = canUse(), now = performance.now();
+  if (!x || x.r !== 'sher') return;
+  if (isFake(net.myId) || x.ammo <= 0 || now < TAG.graceUntil || now - Math.max(myShotAt, x.shotAt) < SHOT_WAIT) { gunSound(null, true); buzz(0.2, 40); return; }
+  myShotAt = now;
+  const o = handMeshes[i].position.clone(), d = aimOf(i), hit = rayPlayer(o, d).who;
+  shotFx(o, d, hit);
+  buzz(1, 150);
+  net.send({ t: 'shot', o: r3(o), d: r3(d), hit });
+  if (net.isHost) hostShot(net.myId, hit);
+}
+// le bruit (clic = le pistolet est vide), l'éclair et le trait de la balle
+function gunSound(p, click) {
+  try {
+    const A = ac(), t = A.currentTime, vol = p ? Math.max(0.12, 1 / (1 + p.distanceTo(myHead()) * 0.08)) : 1;
+    const n = A.createBufferSource(), f = A.createBiquadFilter(), g = A.createGain(), len = click ? 0.04 : 0.5;
+    n.buffer = getNoise(); f.type = click ? 'highpass' : 'lowpass';
+    f.frequency.setValueAtTime(click ? 3000 : 5000, t); if (!click) f.frequency.exponentialRampToValueAtTime(200, t + len);
+    g.gain.setValueAtTime((click ? 0.15 : 0.9) * vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
+    n.connect(f).connect(g).connect(A.destination); n.start(t); n.stop(t + len);
+  } catch (e) { /* pas de son */ }
+}
+const tracers = [];
+const tracerGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 6).translate(0, 0.5, 0).rotateX(Math.PI / 2);
+function shotFx(o, d, hit) {
+  gunSound(o, false);
+  const len = Math.max(0.1, hit && headOfId(hit) ? headOfId(hit).distanceTo(o) : wallDist(o, d, GUN_RANGE));
+  const m = new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, fog: false, depthWrite: false }));
+  m.position.copy(o); m.scale.set(1, 1, len); m.lookAt(o.clone().add(d)); m.frustumCulled = false;
+  scene.add(m);
+  tracers.push({ m, at: performance.now() });
+}
+
+// --- les corps des gorilles morts : couchés par terre jusqu'à la fin de la manche
+const corpseMeshes = new Map();         // id → { av, gun, p }
+function makeCorpse(id, [x, y, z, yaw]) {
+  const color = id === net.myId ? ME.color : String(remotes.get(id)?.color || '#ffffff');
+  const av = makeGorilla(cloneModel(gorillaTemplate), { color });
+  if (!av) return;
+  const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, yaw + Math.PI), head = new THREE.Vector3(x, y + 0.9, z);
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+  poseGorilla(av, head, q, ['G', 'D'].map(side => ({ ball: head.clone().add(new THREE.Vector3(0, -0.75, 0)).addScaledVector(right, side === 'D' ? 0.4 : -0.4), gripQ: q, side })));
+  // sur le dos, le milieu du corps sur le point
+  const lie = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(Y_AXIS, Math.PI)).multiply(DOWN_Q);
+  av.root.quaternion.copy(lie);
+  av.root.position.set(x, y + 0.16, z).addScaledVector(Y_AXIS.clone().applyQuaternion(lie), -0.45);
+  scene.add(av.root);
+  corpseMeshes.set(id, { av, p: new THREE.Vector3(x, y + 0.2, z), lie, gun: null });
+}
+function updateCorpses() {
+  const on = TAG.mode === 'monster' && TAG.phase === 'play' && net.online();
+  corpseMeshes.forEach((c, id) => {
+    if (on && TAG.corpses.has(id) && TAG.dead.has(id)) return;
+    scene.remove(c.av.root); if (c.gun) scene.remove(c.gun.g);
+    corpseMeshes.delete(id);
+  });
+  if (!on || !gorillaTemplate) return;
+  TAG.corpses.forEach((c, id) => { if (TAG.dead.has(id) && !corpseMeshes.has(id)) makeCorpse(id, c); });
+  corpseMeshes.forEach((c, id) => {
+    const r = remotes.get(id);
+    c.av.root.visible = !(r && r.rag);                 // (d'abord il s'effondre)
+    // le pistolet d'un shérif mort, posé à côté de lui tant qu'il reste des balles
+    const x = roleOf(id), want = !!x && x.r === 'sher' && x.ammo > 0;
+    if (want && !c.gun) { c.gun = makeTool('sher'); c.gun.g.position.copy(c.p).add(new THREE.Vector3(0.42, -0.14, 0)); c.gun.g.rotation.set(0, 0.6, Math.PI / 2); }
+    if (!want && c.gun) { scene.remove(c.gun.g); c.gun = null; }
+  });
+}
+
+// --- le choix, devant moi au début de la manche : on touche une carte
+const rolePanel = new THREE.Group();
+rolePanel.visible = false;
+rig.add(rolePanel);
+const roleCards = ROLES.map((r, k) => {
+  const c = document.createElement('canvas'); c.width = 320; c.height = 384;
+  const g = c.getContext('2d'), col = k ? '#f2b134' : '#51cf66';
+  g.fillStyle = '#101820'; g.fillRect(0, 0, 320, 384);
+  g.strokeStyle = col; g.lineWidth = 12; g.strokeRect(6, 6, 308, 372);
+  g.fillStyle = col; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `34px ${PX}`;
+  g.fillText(k ? 'SHERIF' : 'HEALER', 160, 56);
+  if (k) {                                             // un pistolet
+    g.fillStyle = '#9aa3ab'; g.fillRect(80, 130, 160, 34); g.fillRect(110, 150, 60, 34);
+    g.fillStyle = '#8a5a2c'; g.beginPath(); g.moveTo(90, 164); g.lineTo(130, 164); g.lineTo(110, 244); g.lineTo(68, 244); g.fill();
+  } else {                                             // une croix
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(160, 182, 70, 0, 6.3); g.fill();
+    g.fillStyle = '#d62828'; g.fillRect(142, 132, 36, 100); g.fillRect(110, 164, 100, 36);
+  }
+  g.fillStyle = '#fff'; g.font = `15px ${PX}`;
+  (k ? ['3 BALLES', 'ASSOMME LE MONSTRE', 'VISE BIEN !'] : ['SOIGNE LES BRAS', 'RANIME UN MORT', '(UNE SEULE FOIS)']).forEach((t, i) => g.fillText(t, 160, 284 + i * 30));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.36), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false, depthWrite: false, fog: false }));
+  m.position.set(k ? 0.19 : -0.19, 0, 0);
+  m.renderOrder = 18; m.frustumCulled = false;
+  rolePanel.add(m);
+  return { r, m, t: 0 };
+});
+function offerRoles() {
+  toolHand = -1; myShotAt = -1e9; revivePos = null; rolePicked = false; gunStunUntil = 0;
+  roleCards.forEach(c => { c.t = 0; });
+  roleUntil = inRound() && (!iAmMonster() || TAG.variant === 'shape') ? performance.now() + ROLE_TIME : 0;
+  if (!roleUntil) return;
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).setY(0);
+  if (f.lengthSq() < 1e-6) f.set(0, 0, -1);
+  f.normalize();
+  rolePanel.position.copy(camera.position).addScaledVector(f, 0.5); rolePanel.position.y -= 0.12;
+  rolePanel.rotation.y = Math.atan2(-f.x, -f.z);
+}
+function pickRole(r) {
+  if (rolePicked || !roleUntil) return;
+  rolePicked = true;
+  buzz(0.6, 100);
+  if (net.isHost) hostRole(net.myId, r); else net.send({ t: 'role', r });
+}
+window.addEventListener('keydown', e => {              // (sur un PC : 1 = healer, 2 = shérif)
+  if (e.code === 'Digit1') pickRole('heal'); else if (e.code === 'Digit2') pickRole('sher');
+});
+
+// --- chaque image
+let touchKey = '', touchTime = 0;
+// on reste `need` secondes au contact → vrai, une fois
+function holdTouch(key, need, dt) {
+  if (key !== touchKey) { touchKey = key; touchTime = 0; }
+  const before = touchTime;
+  touchTime += dt;
+  return before < need && touchTime >= need;
+}
+function updateRoles(now, dt) {
+  const x = roleOf(net.myId);
+  // le choix
+  const asking = roleUntil > 0 && !rolePicked && TAG.mode === 'monster' && TAG.phase === 'play' && !x && !deadUntil;
+  rolePanel.visible = asking && ME.look !== 'big';
+  if (asking) {
+    if (rolePanel.visible) {
+      const c = new THREE.Vector3(), q = new THREE.Vector3();
+      roleCards.forEach(card => {
+        card.m.getWorldPosition(c);
+        const near = [0, 1].some(i => fingerTip(i, q).distanceTo(c) < 0.14 || handMeshes[i].position.distanceTo(c) < 0.16);
+        card.t = near ? card.t + dt : 0;
+        card.m.scale.setScalar(near ? 1.1 : 1);
+        if (card.t > 0.25) pickRole(card.r);
+      });
+    }
+    if (!rolePicked && now > roleUntil) pickRole(ROLES[Math.floor(Math.random() * ROLES.length)]);
+  }
+  // mon objet et celui des autres
+  const use = canUse();
+  if (!use || (toolHand >= 0 && myArmGone(toolHand))) toolHand = -1;
+  const t = showTool(myTool, use);
+  if (t) placeTool(t, myHead(), camera.quaternion, playerSize, toolHand >= 0 ? { ball: handMeshes[toolHand].position, gripQ: grips[toolHand].getWorldQuaternion(new THREE.Quaternion()) } : null);
+  laser.visible = !!use && use.r === 'sher' && toolHand >= 0;
+  if (laser.visible) { const o = handMeshes[toolHand].position, d = aimOf(toolHand); laser.position.copy(o); laser.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), d); laser.scale.z = wallDist(o, d, 8) / 8; }
+  remotes.forEach((r, id) => {
+    const ok = isAlive(id) && r.av.look !== 'big' && !r.rag && r.av.root.visible;
+    const rt = showTool(r, ok ? roleOf(id) : null);
+    if (rt) placeTool(rt, r.head, r.headQ, r.av.size || 1, r.tgt.th ? r.hands.find(h => h.side === r.tgt.th) : null);
+  });
+  updateCorpses();
+  for (let k = tracers.length - 1; k >= 0; k--) {
+    const a = 1 - (now - tracers[k].at) / 180;
+    if (a <= 0) { scene.remove(tracers[k].m); tracers[k].m.material.dispose(); tracers.splice(k, 1); } else tracers[k].m.material.opacity = a;
+  }
+
+  // les gestes : soigner, ranimer, prendre les balles
+  let doing = '', need = 1;
+  if (use && !isFake(net.myId)) {
+    if (use.r === 'heal' && toolHand >= 0) {
+      const p = handMeshes[toolHand].position;
+      let dead = null;
+      corpseMeshes.forEach((c, id) => { if (!dead && c.p.distanceTo(p) < TOUCH) dead = id; });
+      if (dead) {
+        doing = 'REANIMATION'; need = 2;
+        if (holdTouch('revive' + dead, need, dt)) { if (net.isHost) hostRevive(net.myId, dead); else net.send({ t: 'revive', v: dead }); }
+      } else {
+        const hurt = v => armless.some(a => a.av === playerAv(v));
+        let who = null;
+        remotes.forEach((r, id) => { if (!who && isAlive(id) && hurt(id) && Math.min(r.head.distanceTo(p), r.head.clone().add(new THREE.Vector3(0, -CFG.BODY_DROP, 0)).distanceTo(p)) < 0.6) who = id; });
+        if (!who && hurt(net.myId) && myHead().add(new THREE.Vector3(0, -CFG.BODY_DROP, 0)).distanceTo(p) < 0.45) who = net.myId;
+        if (who) {
+          doing = 'SOIN'; need = 1;
+          if (holdTouch('heal' + who, need, dt)) { if (net.isHost) hostHeal(net.myId, who); else net.send({ t: 'heal', v: who }); }
+        }
+      }
+    } else if (use.r === 'sher' && use.ammo <= 0) {
+      let dead = null;
+      corpseMeshes.forEach((c, id) => { const y = roleOf(id); if (!dead && y && y.r === 'sher' && y.ammo > 0 && handMeshes.some((m, i) => !myArmGone(i) && m.position.distanceTo(c.p) < TOUCH)) dead = id; });
+      if (dead) {
+        doing = 'TU PRENDS LES BALLES'; need = 1;
+        if (holdTouch('loot' + dead, need, dt)) { if (net.isHost) hostLoot(net.myId, dead); else net.send({ t: 'loot', v: dead }); }
+      }
+    }
+  }
+  if (!doing) { touchKey = ''; touchTime = 0; }
+  else buzz(0.2, 30);
+
+  // la barre en bas
+  if (iAmGueule()) return;
+  let text = '', color = '#fff', k = 1;
+  if (now < gunStunUntil) { text = 'ASSOMME !'; color = '#ffd43b'; k = (gunStunUntil - now) / GUN_STUN; }
+  else if (asking && rolePanel.visible) { text = 'TOUCHE TON ROLE : ' + Math.ceil((roleUntil - now) / 1000) + ' S'; k = (roleUntil - now) / ROLE_TIME; }
+  else if (doing) { text = doing + '...'; color = '#69db7c'; k = Math.min(1, touchTime / need); }
+  else if (x && x.r === 'heal' && isAlive(net.myId) && ME.look !== 'big' && !deadUntil) {
+    if (x.used) { text = 'PLUS DE BANDAGE'; color = '#868e96'; k = 0; }
+    else { text = isFake(net.myId) ? 'FAUX BANDAGE' : 'HEALER : BANDAGE'; color = '#69db7c'; }
+  } else if (use && use.r === 'sher') {
+    const wait = Math.max(myShotAt, use.shotAt) + SHOT_WAIT - now;
+    color = '#f2b134';
+    if (isFake(net.myId)) text = 'FAUX PISTOLET';
+    else if (use.ammo <= 0) { text = 'VIDE : TROUVE UN SHERIF MORT'; color = '#868e96'; k = 0; }
+    else if (monsterAsleep()) text = 'BALLES : ' + use.ammo + ' (LE MONSTRE DORT)';
+    else if (wait > 0) { text = 'BALLES : ' + use.ammo + ' - ' + Math.ceil(wait / 1000) + ' S'; color = '#ffd43b'; k = 1 - wait / SHOT_WAIT; }
+    else text = 'BALLES : ' + use.ammo + ' - PRET';
+  }
+  cryHud.visible = !!text;
+  if (text) drawBar(text, color, k);
+}
+
 // ---------- La lampe : B (manette droite) l'allume / l'éteint ; les autres voient le faisceau ----------
 let myLamp = false, lampWas = false;
 const lamp = new THREE.SpotLight(0xfff1d6, 0, 30, 0.45, 0.5, 2);
@@ -3735,6 +4196,7 @@ function updateEaten() {
     const carried = carriedBy && carriedBy.from === id;
     if ((carried && mouth.distanceTo(me) < 0.5 * s) || (r._sp > EAT_SPEED && (mouth.distanceTo(me) < 0.7 * s || r.head.distanceTo(me) < 0.7 * s))) {
       net.send({ t: 'eaten', v: net.myId });
+      if (net.isHost) eatenIds.add(net.myId);
       bloodBurst(me, 140); ripSound(me);
       carriedBy = null;
       loseMyHead();
@@ -3783,7 +4245,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updateScream(); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
+  updateShiftSize(); updateScream(); updateRoles(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -4224,7 +4686,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 61;
+const GAME_VERSION = 62;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -4525,7 +4987,7 @@ if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyL
   canShift, myVote, campPads, drawAntreBoard, goAntre, rig, MAP4, applyModeUI });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
-if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
+if (DEMO) { Object.assign(window.dbg, { TAG, net, ME, remotes, handMeshes, camera, scene, takeTool, shoot, pickRole, hipOf, healArms, rolePanel, corpseMeshes, setTool: i => { toolHand = i; }, tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
   pullArm, ripArm, clearTear, makeTear, updateTear, removeTear, stretchHead, unstretchHead, get dummyTete() { return dummyTete; }, dummy, drops, splats });
   Object.defineProperty(window.dbg, 'deadUntil', { get: () => deadUntil }); Object.defineProperty(window.dbg, 'carriedBy', { get: () => carriedBy }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
