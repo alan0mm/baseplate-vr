@@ -409,7 +409,9 @@ const handMeshes = grips.map(() => {
 const MONSTER_UNLOCK = 20;             // victoires en monstre pour débloquer la Gueule au lobby
 const OLD_UNLOCK = 40;                 // … et l'ancien gros monstre
 const SKIN_NAMES = { new: 'MINI', gueule: 'GUEULE', old: 'GROS' };
-const unlockedSkins = () => ['new', ...(WINS.m >= MONSTER_UNLOCK ? ['gueule'] : []), ...(WINS.m >= OLD_UNLOCK ? ['old'] : [])];
+const VIP = ['alan0mm', 'grooverider11'];   // ces pseudos ont tous les monstres
+const isVip = () => VIP.includes(String(ME.name || '').toLowerCase());
+const unlockedSkins = () => isVip() ? ['new', 'gueule', 'old'] : ['new', ...(WINS.m >= MONSTER_UNLOCK ? ['gueule'] : []), ...(WINS.m >= OLD_UNLOCK ? ['old'] : [])];
 const WINS = (() => { let w = null; try { w = JSON.parse(localStorage.getItem('bpvr-wins') || 'null'); } catch (e) { } return { w: 0, m: 0, skin: 'new', ...(w || {}) }; })();
 function saveWins() { try { localStorage.setItem('bpvr-wins', JSON.stringify(WINS)); } catch (e) { } }
 function addWin(asMonster) { WINS.w++; if (asMonster) WINS.m++; saveWins(); if (typeof drawSkinBtn === 'function') drawSkinBtn(); }
@@ -492,7 +494,8 @@ function lavaTexture() {
 const IT_COLOR = '#ff7b00';    // la couleur du « chat » (mode tag)
 // l'apparence : 'base' (ta couleur, taille normale) ou 'big' (grand et rouge)
 const BIG_SIZE = 1.6;
-const SMALL_MONSTER = 0.45;            // le nouveau monstre est petit (le joueur aussi rétrécit)
+const SMALL_MONSTER = 0.45;
+const MINI_ARMS = 1.7, MINI_SPEED = 2.6, MINI_JUMP = 1.5;   // le Mini : bras bien plus longs, beaucoup plus rapide            // le nouveau monstre est petit (le joueur aussi rétrécit)
 function monsterSize(skin) { const tp = crawlerTemplateFor(skin); return tp && tp === crawlerTemplate2 ? SMALL_MONSTER : tp && tp === crawlerTemplate3 ? 1 : BIG_SIZE; }
 const SHIFT_SIZE = 1.15;               // le shapeshifter déguisé en singe : un peu plus grand que la normale
 function setLook(av, look, color) {
@@ -528,6 +531,7 @@ const CFG_OLD = crawlerCfg(CRAWLER_EYES, new THREE.Vector3(0, 0.62, -1.35), CRAW
 // le nouveau monstre (Mini_Monstre) : petit dans Blender (0,8 m), agrandi pour avoir les yeux à la même hauteur que l'ancien
 const CFG_NEW = crawlerCfg(new THREE.Vector3(0, 0.68, 0.16), new THREE.Vector3(0, 0.25, -0.03), 1.9, 0.04, new THREE.Vector3(0, 0.66, 0.32));
 CFG_NEW.glow = false;                 // pas d'yeux qui brillent
+CFG_NEW.armExt = 1.7;                 // ses bras sont plus longs (comme sa portée)
 // la Gueule : 1,5 m dans Blender, gardée à sa taille ; une langue de 4 os qui pend (avec la gravité)
 const CFG_GUEULE = crawlerCfg(new THREE.Vector3(0, 1.3, 0.3), new THREE.Vector3(0, 0.46, -0.08), 1.0, 0.1, new THREE.Vector3(0, 1.2, 0.5));
 CFG_GUEULE.glow = false;
@@ -621,7 +625,15 @@ function makeCrawler(me, tpl = crawlerTemplate) {
     const chains = ['In', 'Mid', 'Out'].map(n => [1, 2, 3].map(k => bones['Finger' + n + k + s])).filter(ch => ch.every(Boolean))
       .map(ch => ch.map((b, k) => ({ b, len: k < 2 ? wp(b).distanceTo(wp(ch[k + 1])) : [0.239, 0.269, 0.239][['In', 'Mid', 'Out'].findIndex(n => b.name.includes(n))] || 0.25 })));
     const knuckle = bones['FingerMid1' + s] ? wp(ha).distanceTo(wp(bones['FingerMid1' + s])) : null;   // du poignet à la base des doigts
-    return { up, fo, ha, lu: wp(up).distanceTo(wp(fo)), lf: wp(fo).distanceTo(wp(ha)), chains, knuckle };
+    // (nouveaux monstres) le repère de la main au repos : vers les doigts, et vers le bas (la paume) — pour la tourner exactement comme la manette
+    let hb = null;
+    if (K !== CFG_OLD && ha && bones['FingerMid1' + s]) {
+      const iq = ha.getWorldQuaternion(new THREE.Quaternion()).invert();
+      const fl = wp(bones['FingerMid1' + s]).sub(wp(ha)).applyQuaternion(iq).normalize();
+      const pl = new THREE.Vector3(0, -1, 0).applyQuaternion(iq); pl.addScaledVector(fl, -pl.dot(fl)).normalize();
+      hb = basisQ(fl, pl);
+    }
+    return { up, fo, ha, lu: wp(up).distanceTo(wp(fo)), lf: wp(fo).distanceTo(wp(ha)), chains, knuckle, hb };
   };
   // la queue : 3 os qui pendent et ballottent (une petite chaîne de points avec de la gravité)
   const tailBones = ['Tail1', 'Tail2', 'Tail3'].map(n => bones[n]).filter(Boolean);
@@ -644,6 +656,7 @@ function makeCrawler(me, tpl = crawlerTemplate) {
   // en vue à la 1re personne, la tête (et la mâchoire, les dents, les yeux) disparaît : la caméra est dedans
   if (me && bones.Head) bones.Head.scale.setScalar(0.001);
   if (me && bones.Jaw) bones.Jaw.scale.setScalar(0.001);          // (sa langue part avec : le monstre ne la voit pas)
+  if (K.armExt) { ['L', 'R'].forEach(s => { ['Forearm', 'Hand'].forEach(n => bones[n + s]?.position.multiplyScalar(K.armExt)); }); root.updateMatrixWorld(true); }
   const tongueBones = ['Langue1', 'Langue2', 'Langue3', 'Langue4'].map(n => bones[n]);
   const tongue = !me && tongueBones.every(Boolean) ? { bones: tongueBones, pts: null, prev: null, lens: null, t: 0 } : null;
   // dans quel sens tourner la mâchoire pour l'ouvrir (vers le bas)
@@ -659,6 +672,8 @@ function makeCrawler(me, tpl = crawlerTemplate) {
   return { root, bones, rest, tail, tongue, jawSign, cfg: K, arm: { G: arm('L'), D: arm('R') } };
 }
 
+// la rotation d'un repère (x = f, y = p, z = f × p), f et p perpendiculaires et de longueur 1
+function basisQ(f, p) { return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(f, p, f.clone().cross(p))); }
 // tourne un os de q (rotation en monde)
 function turnBoneWorld(bone, q) {
   bone.updateWorldMatrix(true, false);
@@ -769,7 +784,14 @@ function poseCrawler(av, headPos, headQuat, hands) {
     aimBone(a.up, elbow.clone().sub(sh));
     aimBone(a.fo, wrist.sub(elbow));
     // la main : les doigts sortent ~40° au-dessus de l'os de la main, on la penche d'autant vers le bas
-    aimBone(a.ha, new THREE.Vector3(0, -1.13, -0.94).normalize().applyQuaternion(gripQ || headQuat));
+    if (a.hb) {                          // nouveaux monstres : la main prend toute la rotation de la manette (doigts devant, paume en bas)
+      const pW = new THREE.Vector3(0, -1, 0).applyQuaternion(gripQ || headQuat);
+      pW.addScaledVector(clawDir, -pW.dot(clawDir)).normalize();
+      const qW = basisQ(clawDir, pW).multiply(a.hb.clone().invert());
+      a.ha.parent.updateWorldMatrix(true, false);
+      a.ha.quaternion.copy(a.ha.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(qW));
+      a.ha.updateWorldMatrix(false, true);
+    } else aimBone(a.ha, new THREE.Vector3(0, -1.13, -0.94).normalize().applyQuaternion(gripQ || headQuat));
     // les griffes se ferment avec la gâchette…
     const t = f ? THREE.MathUtils.clamp(+f[0] || 0, 0, 1) : 0;
     a.chains.forEach(ch => ch.forEach(({ b }) => b.rotateX(-(0.1 + 0.55 * t))));
@@ -1255,6 +1277,7 @@ function applyMyLook(look) {
   PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize;
   PCFG.MAX_STEP = CFG.MAX_STEP * playerSize;
   PCFG.MAX_ARM = CFG.MAX_ARM * playerSize;
+  if (look === 'big' && playerSize === SMALL_MONSTER) { PCFG.MAX_ARM *= MINI_ARMS; }
   PCFG.UNSTICK_DIST = CFG.UNSTICK_DIST * playerSize;
   PCFG.LAUNCH_MIN = CFG.LAUNCH_MIN * playerSize;
   handMeshes.forEach(m => m.scale.setScalar(playerSize));
@@ -3209,8 +3232,9 @@ function updateAmbience(now) {
 const IT_SPEED = 1.12, IT_WALL_GRIP = 1.5;
 function applyItBoost() {
   const boost = iAmIt() || (!!net.myId && lastSurvivorId() === net.myId);   // le chat (Infection) ou le dernier survivant (Monster)
-  PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1);
-  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1);
+  const mini = ME.look === 'big' && playerSize === SMALL_MONSTER;
+  PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1) * (mini ? MINI_JUMP : 1);
+  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1) * (mini ? MINI_SPEED : 1);
   PCFG.WALL_GRIP_TIME = boost ? IT_WALL_GRIP : CFG.WALL_GRIP_TIME;
 }
 // le temps qui reste : une annonce à 1 min, 30 s et 10 s ; le tableau et l'écran se remettent à jour chaque seconde
@@ -3684,7 +3708,7 @@ const skinBtn = (() => {
   return mesh;
 })();
 function drawSkinBtn() {
-  const open = WINS.m >= MONSTER_UNLOCK, next = WINS.m < MONSTER_UNLOCK ? MONSTER_UNLOCK : WINS.m < OLD_UNLOCK ? OLD_UNLOCK : 0;
+  const open = WINS.m >= MONSTER_UNLOCK, next = isVip() ? 0 : WINS.m < MONSTER_UNLOCK ? MONSTER_UNLOCK : WINS.m < OLD_UNLOCK ? OLD_UNLOCK : 0;
   const lines = ['MONSTRE :', SKIN_NAMES[WINS.skin] || 'MINI', next ? WINS.m + ' / ' + next : 'TOUT DEBLOQUE'];
   skinBtn.material.map?.dispose();
   skinBtn.material.map = modeTexture(lines, open ? '#5f3dc4' : '#495057');
@@ -3945,7 +3969,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 53;
+const GAME_VERSION = 55;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -4354,6 +4378,7 @@ function frame() {
     if (!(DET && !dummyRoot) || TYPE_DEMO) demoPose(demoT);
   }
   handLocal(0, handLocals[0]).multiplyScalar(playerSize); handLocal(1, handLocals[1]).multiplyScalar(playerSize);
+    if (ME.look === 'big' && playerSize === SMALL_MONSTER) { const hc = camera.position.clone().multiplyScalar(playerSize); handLocals.forEach(h => h.sub(hc).multiplyScalar(MINI_ARMS).add(hc)); }   // le Mini : longs bras
   // sans tête : les manettes ne font plus rien (les mains restent contre le corps, le corps tombe tout seul)
   if (deadUntil) handLocals.forEach(h => h.copy(camera.position).multiplyScalar(playerSize));
   // bras arraché : cette main ne touche plus rien
