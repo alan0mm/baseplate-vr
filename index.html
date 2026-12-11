@@ -971,7 +971,7 @@ function myFingers(i) {
   const gp = inputSources[i]?.gamepad;
   if (!gp || !gp.buttons) return [0, 0, 0];
   const val = j => gp.buttons[j] ? Math.round(gp.buttons[j].value * 20) / 20 : 0;
-  const thumb = gp.buttons[5] ? (gp.buttons[5].pressed ? 1 : 0) : 0;   // B à droite, Y à gauche
+  const thumb = gp.buttons[4] ? (gp.buttons[4].pressed ? 1 : 0) : 0;   // le pouce : A à droite, X à gauche
   return [val(0), val(1), thumb];
 }
 
@@ -3076,7 +3076,7 @@ function heartbeat(now) {
 let aWasDown = false;
 function checkAButton() {
   let down = false;
-  [0, 1].forEach(i => { const gp = inputSources[i]?.gamepad; if (handedness[i] === 'right' && gp?.buttons?.[4]?.pressed) down = true; });
+  [0, 1].forEach(i => { const gp = inputSources[i]?.gamepad; if (handedness[i] === 'left' && gp?.buttons?.[5]?.pressed) down = true; });   // Y (manette gauche) : se transformer
   if (down && !aWasDown && (canPickLook() || canShift())) {
     applyMyLook(ME.look === 'big' ? 'base' : 'big');
     toast(ME.look === 'big' ? 'MONSTRE !' : 'GORILLE NORMAL', '#ff6b6b', 1200); buzz(0.8, 150); drawScreen();
@@ -3434,7 +3434,7 @@ function updatePing() {
   });
 }
 
-// ---------- La lampe : B (manette droite) l'allume / l'éteint ; les autres voient le faisceau ----------
+// ---------- La lampe : A (manette droite) l'allume / l'éteint ; les autres voient le faisceau ----------
 let myLamp = false, lampWas = false;
 const lamp = new THREE.SpotLight(0xfff1d6, 0, 30, 0.45, 0.5, 2);
 lamp.castShadow = false;
@@ -3446,7 +3446,7 @@ function beamFor(o) { if (!o.beam) { o.beam = new THREE.Mesh(beamGeo, beamMat); 
 const myBeam = {};
 function updateLamp() {
   let down = false, ri = -1;
-  [0, 1].forEach(i => { if (handedness[i] === 'right') { ri = i; if (inputSources[i]?.gamepad?.buttons?.[5]?.pressed) down = true; } });
+  [0, 1].forEach(i => { if (handedness[i] === 'right') { ri = i; if (inputSources[i]?.gamepad?.buttons?.[4]?.pressed) down = true; } });   // A (manette droite)
   if (down && !lampWas) { myLamp = !myLamp; buzz(0.3, 40); }
   lampWas = down;
   const on = myLamp && ri >= 0;
@@ -3719,9 +3719,9 @@ skinPanel.updateMatrixWorld(true);
 
 // une main appuie sur un bouton du pupitre : on regarde la main « dans le repère du bouton »
 const _kl = new THREE.Vector3();
-function slantHit(k, p) {
+function slantHit(k, p, r = HAND_RADIUS * playerSize) {
   k.mesh.worldToLocal(_kl.copy(p));
-  const reach = HAND_RADIUS * playerSize + 0.04;
+  const reach = r + 0.04;
   return Math.abs(_kl.x) < (k.w || BTN_W) / 2 && Math.abs(_kl.z) < (k.l || BTN_L) / 2 && _kl.y < 0.02 + reach && _kl.y > -0.08;
 }
 
@@ -3969,7 +3969,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 55;
+const GAME_VERSION = 57;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -4115,13 +4115,23 @@ function applyModeUI() {
 applyModeUI();                        // au départ : mode Infection (OPTION 1 et 2 cachées)
 // une main qui arrive sur une touche l'appuie (il faut la quitter avant de la réappuyer)
 const handKey = [null, null], handKeyTime = [0, 0];
+// le bout du doigt (celui du milieu, le « doigt pointé ») de ma main i : sur le gorille ou sur le monstre
+const _ftb = new THREE.Vector3();
+function fingerTip(i, out) {
+  const s = handedness[i] === 'right' ? 'R' : 'L';
+  const c = avatar && avatar.crawlerOn && avatar.crawler;
+  const b2 = c ? c.bones['FingerMid2' + s] : avatar?.bones['DoigtMid2' + s], b3 = c ? c.bones['FingerMid3' + s] : avatar?.bones['DoigtMid3' + s];
+  if (!b2 || !b3 || myArmGone(i)) return out.copy(handMeshes[i].position);
+  b2.getWorldPosition(_ftb); b3.getWorldPosition(out);
+  return out.add(out.clone().sub(_ftb));               // (la dernière phalange ≈ celle d'avant)
+}
 function updateKeypad(now) {
   handMeshes.forEach((m, i) => {
-    const p = m.position;
-    let hit = keys.find(k => k.slant && k.mesh.visible && slantHit(k, p)) || null;   // le pupitre penché
+    const p = fingerTip(i, new THREE.Vector3());          // on tape avec le bout du doigt (pas avec la main)
+    let hit = keys.find(k => k.slant && k.mesh.visible && slantHit(k, p, 0)) || null;   // le pupitre penché
     // le clavier : la main est au-dessus d'une touche et tout près de son dessus
     if (!hit) hit = keys.find(k => k.model && k.mesh.visible && Math.abs(p.x - k.x) < k.hw && Math.abs(p.z - k.z) < k.hd
-      && p.y < k.top + HAND_RADIUS * playerSize + 0.04 && p.y > k.top - 0.06) || null;
+      && p.y < k.top + 0.03 && p.y > k.top - 0.15) || null;
     if (hit && hit !== handKey[i] && now - handKeyTime[i] > 0.15) {
       pressKey(hit.label);
       hit.down = now;
@@ -4145,7 +4155,7 @@ else if (ROOM_PARAM && /^[0-9A-Za-z]{1,6}$/.test(ROOM_PARAM)) joinRoom(ROOM_PARA
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
 const DEMO = new URLSearchParams(location.search).has('demo');
-if (DEMO) window.dbg = { THREE, renderer, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, addMouth, splitPlayer, get avatar() { return avatar; } };
+if (DEMO) window.dbg = { THREE, renderer, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, addMouth, splitPlayer, fingerTip, get avatar() { return avatar; } };
 const demoCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 100);
 const _e = new THREE.Euler();
 function demoPose(t) {
