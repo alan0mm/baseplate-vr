@@ -31,8 +31,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG, deepestIn } from './physics.js?v=33';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, SKIN_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=39'; // la carte, le mannequin, l'ordinateur, les portails
-import { createNet } from './net.js?v=28';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, SKIN_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=38'; // la carte, le mannequin, l'ordinateur, les portails
+import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
 const PX = "'Press Start 2P', monospace";
@@ -219,49 +219,9 @@ for (const b of LEVEL) {
   byColor.get(key).geos.push(geo);
   solids.push(solidOf(b, THREE.Vector3));
 }
-// ---------- Les ondes que voit la Gueule (voir updateWaves) : des anneaux peints directement sur la carte ----------
-// Comme c'est la matière des blocs qui les dessine, ils suivent le terrain et un mur les cache.
-// uWaves : pour chaque onde, son centre et son âge (0 → 1, -1 = éteinte). uWaveLim : jusqu'où elle va dans
-// chaque direction avant de taper un mur (une ligne par onde, une case par direction).
-const WAVE_MAX = 16, WAVE_DIRS = 64, WAVE_R = 5, NINJA_WAVE_R = 7, FIGHT_WAVE_R = 8;
-const waveLim = new THREE.DataTexture(new Float32Array(WAVE_DIRS * WAVE_MAX), WAVE_DIRS, WAVE_MAX, THREE.RedFormat, THREE.FloatType);
-const waveUni = { uWaveOn: { value: 0 }, uWaves: { value: Array.from({ length: WAVE_MAX }, () => new THREE.Vector4(0, 0, 0, -1)) }, uWaveLim: { value: waveLim } };
-function waveShader(sh) {
-  Object.assign(sh.uniforms, waveUni);
-  sh.vertexShader = sh.vertexShader
-    .replace('#include <common>', '#include <common>\nvarying vec3 vWaveP; varying vec3 vWaveN;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaveP = (modelMatrix * vec4(transformed, 1.0)).xyz; vWaveN = mat3(modelMatrix) * objectNormal;');
-  sh.fragmentShader = sh.fragmentShader
-    .replace('#include <common>', `#include <common>
-      varying vec3 vWaveP; varying vec3 vWaveN;
-      uniform float uWaveOn; uniform vec4 uWaves[${WAVE_MAX}]; uniform highp sampler2D uWaveLim;
-      float waveRing(float d, float r, float px) { return 1.0 - smoothstep(0.035, 0.035 + px, abs(d - r)); }`)
-    .replace('#include <fog_fragment>', `#include <fog_fragment>
-      if (uWaveOn > 0.5) {
-        float px = clamp(length(fwidth(vWaveP)), 0.01, 0.3), glow = 0.0;
-        if (vWaveN.y > -0.5) for (int i = 0; i < ${WAVE_MAX}; i++) {   // (jamais sous un plafond)
-          vec4 w = uWaves[i];
-          if (w.w < 0.0) continue;
-          vec3 v = vWaveP - w.xyz;
-          float kind = floor(w.w * 0.5); w.w -= 2.0 * kind;             // 1 = ninja, 2 = fighter
-          float R = (kind < 0.5 ? ${WAVE_R.toFixed(1)} : kind < 1.5 ? ${NINJA_WAVE_R.toFixed(1)} : ${FIGHT_WAVE_R.toFixed(1)}) * (1.0 - (1.0 - w.w) * (1.0 - w.w)), d = length(v);
-          if (v.y < -1.5 || v.y > 2.5 || d > R + 0.4) continue;
-          float lim = textureLod(uWaveLim, vec2(atan(v.z, v.x) / 6.2831853 + 0.5, (float(i) + 0.5) / ${WAVE_MAX.toFixed(1)}), 0.0).r;
-          if (length(v.xz) > lim + 0.12) continue;                     // derrière un mur
-          // 5 anneaux : blancs au milieu, de plus en plus gris vers le bord
-          float g = max(waveRing(d, R * 0.19, px), waveRing(d, R * 0.45, px));
-          g = max(g, 0.78 * waveRing(d, R * 0.69, px));
-          g = max(g, 0.50 * waveRing(d, R * 0.91, px));
-          g = max(g, 0.33 * waveRing(d, R, px));
-          glow = max(glow, g * (1.0 - smoothstep(0.5, 1.0, w.w)));
-        }
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0), glow);
-      }`);
-}
 byColor.forEach(({ color, line, geos }) => {
   const { tex, kind } = surfaceTexture(color, line);
   const mesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 1.5, roughness: SURFACE_ROUGH[kind], metalness: kind === 'tole' ? 0.25 : 0 }));
-  mesh.material.onBeforeCompile = waveShader; mesh.material.userData.waves = waveUni;
   mesh.matrixAutoUpdate = false;     // la carte ne bouge jamais
   mesh.castShadow = mesh.receiveShadow = true;
   scene.add(mesh);
@@ -537,14 +497,11 @@ const BIG_SIZE = 1.6;
 const SMALL_MONSTER = 0.45;
 const MINI_ARMS = 1.7, MINI_SPEED = 2.6, MINI_JUMP = 1.5;   // le Mini : bras bien plus longs, beaucoup plus rapide            // le nouveau monstre est petit (le joueur aussi rétrécit)
 function monsterSize(skin) { const tp = crawlerTemplateFor(skin); return tp && tp === crawlerTemplate2 ? SMALL_MONSTER : tp && tp === crawlerTemplate3 ? 1 : BIG_SIZE; }
-const LOOK_SIZE = { disg: 1.15, ninja: 0.8, dnin: 0.92 };   // ninja = le rôle Ninja (petit) ; dnin = le shapeshifter qui a choisi ninja
 const SHIFT_SIZE = 1.15;               // le shapeshifter déguisé en singe : un peu plus grand que la normale
 function setLook(av, look, color) {
-  ghostOff(av);
-  xrayOff(av);
   const big = look === 'big';
   av.look = look;
-  av.size = big ? monsterSize(av === avatar ? WINS.skin : av.skin) : LOOK_SIZE[look] || 1;
+  av.size = big ? (isBossAv(av) ? bossSize() : monsterSize(av === avatar ? WINS.skin : av.skin)) : look === 'disg' ? SHIFT_SIZE : 1;
   av.root.scale.setScalar(AVATAR_SCALE * av.size);
   av.balls.forEach(b => b.scale.setScalar(1));                 // les mains-boules grandissent avec le gorille (comme la physique)
   // le pelage prend la couleur du joueur ; le visage, le ventre et les mains (peau claire) ne changent pas
@@ -553,38 +510,12 @@ function setLook(av, look, color) {
   else tintGorilla(av.root, big ? '#ff1a1a' : color, big ? 0.85 : 0.45);
   // le grand monstre, c'est la créature de Lisandro (si elle est chargée ; sinon le grand gorille rouge)
   const crawl = big && !!(crawlerTemplate || crawlerTemplate2);
-  const want = crawlerTemplateFor(av === avatar ? WINS.skin : av.skin);          // le monstre choisi (nouveau / ancien)
+  const want = isBossAv(av) && crawlerTemplate ? crawlerTemplate : crawlerTemplateFor(av === avatar ? WINS.skin : av.skin);   // (le boss : toujours le gros)          // le monstre choisi (nouveau / ancien)
   if (crawl && av.crawler && av.crawler.tpl !== want) { scene.remove(av.crawler.root); av.crawler = null; }
   if (crawl && !av.crawler) { av.crawler = makeCrawler(av === avatar, want); av.crawler.tpl = want; }
   av.crawlerOn = crawl;
   if (av.crawler) av.crawler.root.visible = crawl;
   av.root.visible = !crawl;
-}
-
-// ---------- Vue à travers les murs (le cri de la Gueule) : le gorille devient une silhouette rouge ----------
-const XRAY_MAT = new THREE.MeshBasicMaterial({ name: 'xray', color: 0xff2b2b, transparent: true, opacity: 0.75, depthTest: false, depthWrite: false, fog: false });
-function xrayOn(av) {
-  if (av.xray) return;
-  av.xray = [];
-  av.root.traverse(o => { if (o.isMesh) { av.xray.push([o, o.material, o.renderOrder]); o.material = XRAY_MAT; o.renderOrder = 15; } });
-}
-function xrayOff(av) {
-  if (!av || !av.xray) return;
-  av.xray.forEach(([o, mat, order]) => { o.material = mat; o.renderOrder = order; });
-  av.xray = null;
-}
-
-// ---------- Le ninja invisible : presque transparent, sans ombre ----------
-const GHOST_MAT = new THREE.MeshStandardMaterial({ name: 'ghost', color: 0x9fb4c8, transparent: true, opacity: 0.1, depthWrite: false, roughness: 1 });
-function ghostOn(av) {
-  if (av.ghost) return;
-  av.ghost = [];
-  av.root.traverse(o => { if (o.isMesh) { av.ghost.push([o, o.material, o.castShadow]); o.material = GHOST_MAT; o.castShadow = false; } });
-}
-function ghostOff(av) {
-  if (!av || !av.ghost) return;
-  av.ghost.forEach(([o, mat, sh]) => { if (o.material === GHOST_MAT) o.material = mat; o.castShadow = sh; });
-  av.ghost = null;
 }
 
 // ---------- Le monstre de Lisandro (crawler.glb) ----------
@@ -1328,17 +1259,10 @@ function updateAvatar() {
 
 // ---------- Mon apparence (OPTION 1 = normal, OPTION 2 = grand et rouge) ----------
 let playerSize = 1;
-let myLookKey = 'base';
-// mon apparence exacte : grand monstre, shapeshifter déguisé, ninja (petit) ou normal
-function lookKey() {
-  if (ME.look === 'big') return 'big';
-  const n = isNinja(net.myId);
-  return iAmShifter() ? (n ? 'dnin' : 'disg') : n ? 'ninja' : 'base';
-}
 function applyMyLook(look) {
   ME.look = look;
-  const key = myLookKey = lookKey();
-  playerSize = look === 'big' ? monsterSize(WINS.skin) : LOOK_SIZE[key] || 1;
+  const disg = look !== 'big' && iAmShifter();
+  playerSize = look === 'big' ? (iAmBoss() ? bossSize() : monsterSize(WINS.skin)) : disg ? SHIFT_SIZE : 1;
   rig.scale.setScalar(playerSize);                              // tout mon espace (tête, mains) grandit
   PCFG.HEAD_RADIUS = CFG.HEAD_RADIUS * playerSize;
   PCFG.BODY_RADIUS = CFG.BODY_RADIUS * playerSize;
@@ -1357,7 +1281,7 @@ function applyMyLook(look) {
   PCFG.UNSTICK_DIST = CFG.UNSTICK_DIST * playerSize;
   PCFG.LAUNCH_MIN = CFG.LAUNCH_MIN * playerSize;
   handMeshes.forEach(m => m.scale.setScalar(playerSize));
-  if (avatar) setLook(avatar, key, ME.color);
+  if (avatar) setLook(avatar, disg ? 'disg' : look, ME.color);
 }
 
 // ---------- Le mannequin : un gorille debout dans le lobby, qu'on attrape avec la gâchette ----------
@@ -2233,7 +2157,7 @@ function throwBody(h) {
   net.send({ t: 'throw', v: h.v, vel: r3(vel) });
 }
 function applyCarry(S, dt) {
-  if (performance.now() < Math.max(stunUntil, punchedUntil)) {   // sonné : je ne bouge plus (les mains lâchent)
+  if (performance.now() < stunUntil) {   // sonné : je ne bouge plus (les mains lâchent)
     S.velocity.x = 0; S.velocity.z = 0; if (S.velocity.y > 0) S.velocity.y = 0;
     S.hands.forEach(h => { h.anchored = false; });
   }
@@ -2255,8 +2179,6 @@ function applyCarry(S, dt) {
 }
 // la tête devient un objet : une copie de la tête là où elle était, et l'originale disparaît
 function popHead(tete, id) {
-  remotes.forEach(r => { xrayOff(r.av); ghostOff(r.av); });
-  ghostOff(avatar);
   const { c, r } = headInfo(tete);
   const clone = tete.clone(true);
   clone.traverse(o => { if (o.isMesh) { o.visible = true; o.frustumCulled = false; } });
@@ -2321,8 +2243,6 @@ function playerArmDistance(av, side, p) {
 function ripPlayerArm(v, side, id) {
   const av = playerAv(v);
   if (!av) return null;
-  ghostOff(av);
-  xrayOff(av);
   const a = av.arm[side];
   if (!a.upper.visible) return null;
   const s = av.size || 1;
@@ -2473,14 +2393,13 @@ function updateDeath() {
       if (!blackout.userData.respawned) {
         phys.respawn(); blackout.userData.respawned = true;
         // Be the monster : les morts attendent au Camp… sauf dans LA HORDE, où ils reviennent dans la map en monstre
-        if (revivePos && TAG.phase === 'play') { teleportTo(revivePos); }       // un healer m'a ranimé
-        else if (TAG.mode === 'monster' && net.online()) {
+        if (TAG.mode === 'monster' && net.online()) {
           if (TAG.phase === 'play' && iAmMonster() && inRound()) { applyMyLook('big'); teleportTo(randomSpot(TAG.map)); }
           else teleportTo(antreSpot());
         }
       }
       blackout.material.opacity = Math.max(0, 1 + left / 400);                         // puis s'en va doucement
-      if (left <= -400) { revivePos = null; deadUntil = 0; blackout.visible = false; blackout.userData.respawned = false; }
+      if (left <= -400) { deadUntil = 0; blackout.visible = false; blackout.userData.respawned = false; }
     }
   }
   if (dummyRespawnAt && now > dummyRespawnAt) { dummyRespawnAt = 0; respawnDummy(); }
@@ -2547,9 +2466,7 @@ function updateHeads() {
   const c = renderer.xr.getController(i);
   c.addEventListener('connected', e => { inputSources[i] = e.data; });
   c.addEventListener('disconnected', () => { inputSources[i] = null; });
-  c.addEventListener('selectstart', () => { if (toolHand === i) useTool(i); else tryGrab(i); });
-  c.addEventListener('squeezestart', () => takeTool(i));
-  c.addEventListener('squeezeend', () => { if (toolHand === i) toolHand = -1; });
+  c.addEventListener('selectstart', () => tryGrab(i));
   c.addEventListener('selectend', () => releaseGrab(i));
 });
 
@@ -2573,55 +2490,6 @@ const isLocallyHeld = e => held.some(h => h && h.type === 'prop' && h.e === e);
 function dropLocal(e) { held.forEach((h, i) => { if (h && h.type === 'prop' && h.e === e) held[i] = null; }); }
 function dropLocalArm(a) { held.forEach((h, i) => { if (h && h.type === 'arm' && h.a === a) held[i] = null; }); }
 
-// (hôte) l'anti-triche : les messages qu'un joueur a le droit d'envoyer. Tout le reste est jeté
-// (« full », « tagst », « snap » et « sync » : seul l'hôte les envoie).
-const isNums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
-const isPQ = o => !!o && isNums(o.p, 3) && isNums(o.q, 4);
-const isPose = o => isPQ(o) && typeof o.id === 'string' && (o.v === undefined || isNums(o.v, 3));
-// seul un monstre (de la manche) peut toucher aux gorilles, et seulement de près
-const HURT_DIST = 8;
-function near8(from, v) {
-  const a = headOfId(from), b = headOfId(v);
-  return !!a && !!b && a.distanceTo(b) < HURT_DIST;
-}
-function mayHurt(from, v, asleepOk = false) {
-  if (TAG.mode !== 'monster' || (TAG.phase !== 'play' && TAG.phase !== 'end') || !TAG.it.has(from)) return false;
-  if (!asleepOk && performance.now() < TAG.graceUntil) return false;
-  if (v === 'dummy') return true;
-  const a = remotes.get(from)?.head, b = v === net.myId ? myHead() : remotes.get(v)?.head;
-  return !!a && !!b && v !== from && a.distanceTo(b) < HURT_DIST;
-}
-const isMine = (m, kind, from) => typeof m.id === 'string' && m.id.startsWith(kind + '-' + from + '-');
-function allowMsg(m, from) {
-  switch (m.t) {
-    case 's':
-      if (!isNums(m.h, 3) || !isNums(m.hq, 4) || (m.v !== undefined && !isNums(m.v, 3))) return false;
-      if (!Array.isArray(m.hands) || m.hands.length !== 2 || !m.hands.every(isPQ)) return false;
-      if (m.hold !== undefined && !(Array.isArray(m.hold) && m.hold.length <= 2 && m.hold.every(isPose))) return false;
-      if (m.pull && !isNums(m.pull.t, 3)) m.pull = null;
-      if (m.carry && !(isNums(m.carry.t, 3) && mayHurt(from, m.carry.v, true))) delete m.carry;
-      return true;
-    case 'grab': return typeof m.id === 'string';
-    case 'rel': return isPose(m) && isNums(m.v, 3);
-    case 'rip': return (m.s === 'G' || m.s === 'D') && isPQ(m);
-    case 'throw': return isNums(m.vel, 3) && Math.hypot(...m.vel) <= THROW_MAX + 0.1 && mayHurt(from, m.v, true);
-    case 'behead': return isMine(m, 'head', from) && isPQ(m) && mayHurt(from, m.v);
-    case 'parm': return isMine(m, 'parm', from) && isPQ(m) && mayHurt(from, m.v);
-    case 'split': return isMine(m, 'split', from) && isNums(m.d, 3) && mayHurt(from, m.v);
-    case 'scream': {                                   // la Gueule crie (au plus toutes les 50 s)
-      const r = remotes.get(from), now = performance.now();
-      if (!r || TAG.mode !== 'monster' || TAG.phase !== 'play' || !TAG.it.has(from) || now - (r.screamAt ?? -1e9) < 50000) return false;
-      r.screamAt = now;
-      return true;
-    }
-    case 'punch': return isFighter(from) && !isFake(from) && TAG.it.has(m.v) && near8(from, m.v) && performance.now() >= TAG.graceUntil;
-    case 'role': return ROLES.includes(m.r);
-    case 'shot': return isNums(m.o, 3) && isNums(m.d, 3) && (m.hit === null || typeof m.hit === 'string') && mayShoot(from);
-    case 'revive': case 'loot': case 'heal': return typeof m.v === 'string';
-    case 'escape': case 'eaten': case 'tagreq': case 'died': case 'mvote': return true;
-    default: return false;
-  }
-}
 const net = createNet({
   onMessage: onNet,
   onStatus: () => { if (!net.code) clearRemotes(); drawScreen(); },
@@ -2631,7 +2499,6 @@ const net = createNet({
     net.sendTo(id, { t: 'snap', things: things.map(poseOf) });   // un nouveau : on lui dit où sont les objets
   },
   onPeerLeave: id => dropRemote(id),
-  allow: allowMsg,
 });
 
 // étiquette avec le nom, au-dessus de la tête
@@ -2668,7 +2535,7 @@ function addRemote(id, m) {
 }
 function dropRemote(id) {
   const r = remotes.get(id);
-  if (r) { scene.remove(r.av.root); if (r.av.crawler) scene.remove(r.av.crawler.root); scene.remove(r.tag); if (r.tool) scene.remove(r.tool.g); if (r.beam) scene.remove(r.beam); remotes.delete(id); }
+  if (r) { scene.remove(r.av.root); if (r.av.crawler) scene.remove(r.av.crawler.root); scene.remove(r.tag); if (r.beam) scene.remove(r.beam); remotes.delete(id); }
   // ce qu'il tenait retombe
   remoteHolder.forEach((who, thingId) => {
     if (who !== id) return;
@@ -2705,7 +2572,7 @@ function onNet(m) {
     if (!Array.isArray(m.h) || !Array.isArray(m.hands) || m.hands.length !== 2) return;
     r.t = performance.now();
     r.tgt = m;
-    const lk = m.lk === 'big' || Object.hasOwn(LOOK_SIZE, m.lk) ? m.lk : 'base';
+    const lk = m.lk === 'big' || m.lk === 'disg' ? m.lk : 'base';
     const sk = m.ms === 'old' || m.ms === 'gueule' ? m.ms : 'new';
     if (r.av.skin !== sk) { r.av.skin = sk; if (r.av.look === 'big') setLook(r.av, 'big', String(r.color || '#ffffff')); }
     if (r.av.look !== lk) setLook(r.av, lk, String(r.color || '#ffffff'));
@@ -2760,31 +2627,8 @@ function onNet(m) {
     buzz(1, STUN_MS);
   } else if (m.t === 'eaten') {                 // un gorille s'est fait manger par la Gueule : il disparaît jusqu'à sa réapparition
     const r = remotes.get(from);
-    if (net.isHost) eatenIds.add(from);
     if (r && r.av.root.visible) { bloodBurst(r.head, 140); ripSound(r.head); r.av.root.visible = false; halved.push({ av: r.av, until: performance.now() + RESPAWN_DELAY + 300 }); }
     for (let i = 0; i < 2; i++) if (held[i] && held[i].v === from) held[i] = null;
-  } else if (m.t === 'punch') {
-    gotPunch(m.v);
-  } else if (m.t === 'role') {
-    if (net.isHost) hostRole(from, m.r);
-  } else if (m.t === 'shot') {
-    shotFx(V(m.o), V(m.d), m.hit);
-    if (net.isHost) hostShot(from, m.hit);
-  } else if (m.t === 'shotres') {
-    applyShot(m);
-  } else if (m.t === 'revive') {
-    if (net.isHost) hostRevive(from, m.v);
-  } else if (m.t === 'loot') {
-    if (net.isHost) hostLoot(from, m.v);
-  } else if (m.t === 'heal') {
-    if (net.isHost) hostHeal(from, m.v);
-  } else if (m.t === 'revived') {
-    if (m.v === net.myId) reviveMe(m.p);
-  } else if (m.t === 'healed') {
-    healArms(m.v);
-  } else if (m.t === 'scream') {                // la Gueule crie : tout le monde l'entend
-    const r = remotes.get(from);
-    if (r) { screamSound(r.head); buzz(0.6, 500); }
   } else if (m.t === 'split') {
     // quelqu'un a coupé un gorille en deux (peut-être moi !)
     if (typeof m.id !== 'string' || !/^split-/.test(m.id) || findThing(m.id + '-u') || !Array.isArray(m.d)) return;
@@ -2807,6 +2651,10 @@ function onNet(m) {
     }
   } else if (m.t === 'died') {
     if (net.isHost) hostDead(from);
+  } else if (m.t === 'bdmg') {
+    if (net.isHost && (m.k === 'punch' || m.k === 'shot')) hostBossDmg(from, m.k);
+  } else if (m.t === 'shot') {
+    showShot(m);
   } else if (m.t === 'mvote') {
     if (net.isHost) hostVote(from, m.k, m.v);
   } else if (m.t === 'full') {
@@ -2845,7 +2693,7 @@ setInterval(() => {
   if (!net.online()) return;
   const msg = {
     t: 's', n: ME.name, c: ME.color,
-    h: r3(myHead()), hq: r3(camera.quaternion), lk: myLookKey, gh: ghosting() ? 1 : 0, lp: myLamp ? 1 : 0, th: toolHand < 0 ? '' : handedness[toolHand] === 'right' ? 'D' : 'G', wn: WINS.w, ms: WINS.skin,
+    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : playerSize === SHIFT_SIZE ? 'disg' : 'base', lp: myLamp ? 1 : 0, wn: WINS.w, ms: WINS.skin, cl: ME.cls,
     v: r3(sentVel()),              // ma vitesse : les autres devinent où je suis entre deux messages
     hands: myHands().map(h => ({ s: h.side, p: r3(h.ball), q: r3(h.gripQ), f: h.f })),
     hold: [], pull: null,
@@ -2869,21 +2717,20 @@ const TAG_GRACE = 3000, TAG_END = 5000, TAG_REACH = 0.22;
 let pickedMode = /^(monster|infection)$/.test(new URLSearchParams(location.search).get('mode') || '') ? new URLSearchParams(location.search).get('mode') : 'infection';
 const TAG = { mode: 'infection', round: 0, phase: 'wait', it: new Set(), graceUntil: 0, endUntil: 0, last: null, sentAt: 0,
   roundStart: 0, roundEndAt: 0, win: null, stats: new Map(), scores: [], warned: new Set(),
-  roles: new Map(), corpses: new Map(),   // Be the monster : le rôle de chacun (voir LES ROLES) et les corps par terre
   dead: new Set(), lastMonster: null,     // Be the monster : les gorilles morts pendant la manche
-  variant: 'one', map: 'foret', votes: new Map(), vc: Array(8).fill(0), players: new Set(), step: 'map' };
+  variant: 'one', map: 'foret', votes: new Map(), vc: Array(9).fill(0), players: new Set(), step: 'map' };
 // Be the monster : les 4 maps et les 4 modes (on vote au Camp)
 const MAPS = ['foret', 'terrier', 'ruines', 'chantier'];
-const MODES = ['one', 'shape', 'duo', 'horde'];
+const MODES = ['one', 'shape', 'duo', 'horde', 'boss'];
 const MAP_NAME = { foret: 'LA JUNGLE', terrier: "L'ARENE", ruines: 'LES RUINES', chantier: 'LE CHANTIER' };
-const MODE_NAME = { one: '1 MONSTRE', shape: 'SHAPESHIFTER', duo: '2 MONSTRES', horde: 'LA HORDE' };
+const MODE_NAME = { one: '1 MONSTRE', shape: 'SHAPESHIFTER', duo: '2 MONSTRES', horde: 'LA HORDE', boss: 'BOSS' };
 const MONSTER_WAKE = 10000;            // le monstre se réveille 10 s après le début : les gorilles ont le temps de se cacher   // 1 monstre / shapeshifter, la map, les votes, ceux de la manche
 const ROUND_TIME = 180000;             // une manche dure 3 minutes au plus : après, les survivants gagnent
 // Be the monster, au Camp entre deux manches : d'abord 20 s pour voter la map, puis 10 s pour le mode
 // (si tout le monde a voté avant, on passe à la suite au bout de 2 s)
 const MAP_VOTE_TIME = 20000, MODE_VOTE_TIME = 10000, VOTE_DONE_TIME = 2000;
 let antreReady = false;                // le tableau de l'Antre est construit plus bas
-const NAME_MAX = 14;
+const NAME_MAX = 12;
 let codeFresh = false;                 // vrai juste après avoir rejoint une salle : taper efface l'ancien code
 let nameEdit = null;                  // null = on tape un code ; sinon : le nom en train d'être tapé
 const VOICE = { stream: null, on: false, out: new Map(), inc: new Map(), me: null };   // le chat vocal
@@ -2948,13 +2795,13 @@ function monsterTick(now, ids) {
   }
   if (TAG.phase === 'lobby' && now > TAG.endUntil) {
     TAG.round++; TAG.phase = 'play'; TAG.last = null; TAG.win = null; TAG.dead = new Set();
-    TAG.roles = new Map(); TAG.corpses = new Map(); eatenIds.clear();
     TAG.players = new Set(ids);                        // ceux qui arrivent pendant la manche attendent dans l'Antre
     // le(s) monstre(s) au hasard, si possible pas le même que la dernière fois ; 2 MONSTRES : à partir de 3 joueurs
     const pool = ids.filter(id => id !== TAG.lastMonster).sort(() => Math.random() - 0.5);
     const n = TAG.variant === 'duo' && ids.length >= 3 ? 2 : 1;
     if (n === 2 && pool.length < 2) pool.push(TAG.lastMonster);
     TAG.it = new Set(pool.slice(0, n)); TAG.lastMonster = pool[0];
+    TAG.bhp = BOSS_HP; TAG.healAt = 0;                 // (mode BOSS : 100 PV)
     TAG.graceUntil = now + MONSTER_WAKE;               // le monstre ne peut tuer personne avant de se réveiller
     TAG.roundStart = now; TAG.roundEndAt = now + MONSTER_WAKE + ROUND_TIME;
     return true;
@@ -3015,30 +2862,21 @@ function sendTagState(now) {
   TAG.sentAt = now;
   const m = { t: 'tagst', mode: TAG.mode, round: TAG.round, phase: TAG.phase, it: [...TAG.it], grace: Math.max(0, TAG.graceUntil - now),
     end: Math.max(0, TAG.endUntil - now), last: TAG.last, left: Math.max(0, TAG.roundEndAt - now), win: TAG.win, sc: scoreList(),
-    dead: [...TAG.dead], vr: TAG.variant, mp: TAG.map, vc: TAG.vc, pl: [...TAG.players], st: TAG.step,
-    ro: [...TAG.roles].map(([id, x]) => [id, x.r, x.ammo, x.used ? 1 : 0, Math.max(0, x.shotAt + SHOT_WAIT - now)]), cp: [...TAG.corpses].map(([id, c]) => [id, ...c]) };
+    bh: TAG.bhp, dead: [...TAG.dead], vr: TAG.variant, mp: TAG.map, vc: TAG.vc, pl: [...TAG.players], st: TAG.step };
   applyTagState(m);                 // l'hôte s'applique son propre état…
   net.send(m);                      // …et l'envoie à tous
 }
 // (hôte) Be the monster : un gorille est mort (décapité par le monstre)
-// gun = l'id du shérif, si c'est une balle qui l'a tué
-function hostDead(v, now = performance.now(), gun = null) {
+function hostDead(v, now = performance.now()) {
   if (TAG.mode !== 'monster' || TAG.phase !== 'play' || TAG.it.has(v) || TAG.dead.has(v) || !roomIds().includes(v)) return;
   // le tueur : le monstre dont la tête est la plus près de la victime
   const headOf = id => id === net.myId ? myHead() : remotes.get(id)?.head;
   const vh = headOf(v);
-  const by = gun || [...TAG.it].sort((a, b) => (headOf(a) && vh ? headOf(a).distanceTo(vh) : 99) - (headOf(b) && vh ? headOf(b).distanceTo(vh) : 99))[0];
+  const by = [...TAG.it].sort((a, b) => (headOf(a) && vh ? headOf(a).distanceTo(vh) : 99) - (headOf(b) && vh ? headOf(b).distanceTo(vh) : 99))[0];
   if (TAG.variant === 'horde') TAG.it.add(v);          // LA HORDE : il revient… en monstre
-  else {
-    TAG.dead.add(v);
-    // son corps reste par terre (sauf si la Gueule l'a mangé : il n'y a plus de corps)
-    if (!eatenIds.delete(v) && vh) {
-      const fl = floorUnder(vh), f = new THREE.Vector3(0, 0, -1).applyQuaternion(v === net.myId ? camera.quaternion : remotes.get(v).headQ);
-      TAG.corpses.set(v, [...r3(new THREE.Vector3(vh.x, fl > -Infinity ? fl : vh.y - 1, vh.z)), Math.atan2(f.x, f.z) || 0]);
-    }
-  }
+  else TAG.dead.add(v);
   TAG.last = { by, v, round: TAG.round };
-  if (!gun) statOf(TAG.last.by).tags++;                                    // le monstre compte ses victimes
+  statOf(TAG.last.by).tags++;                                    // le monstre compte ses victimes
   const sv = statOf(v); sv.best = Math.max(sv.best, now - TAG.roundStart);
   sendTagState(now);
 }
@@ -3064,16 +2902,15 @@ function applyTagState(m) {
     TAG.variant = MODES.includes(m.vr) ? m.vr : 'one';
     TAG.step = m.st === 'mode' ? 'mode' : 'map';
     TAG.map = MAPS.includes(m.mp) ? m.mp : 'foret';
-    TAG.vc = Array.isArray(m.vc) && m.vc.length === 8 ? m.vc.map(n => +n || 0) : Array(8).fill(0);
+    TAG.vc = Array.isArray(m.vc) && m.vc.length === 9 ? m.vc.map(n => +n || 0) : Array(9).fill(0);
     TAG.players = new Set(Array.isArray(m.pl) ? m.pl.filter(x => typeof x === 'string') : []);
     TAG.it = new Set(m.it.filter(x => typeof x === 'string'));
-    TAG.roles = new Map((Array.isArray(m.ro) ? m.ro : []).filter(x => Array.isArray(x) && ROLES.includes(x[1])).map(([id, r, ammo, used, wait]) => [id, { r, ammo: +ammo || 0, used: !!used, shotAt: now - SHOT_WAIT + (+wait || 0) }]));
-    TAG.corpses = new Map((Array.isArray(m.cp) ? m.cp : []).filter(x => Array.isArray(x) && isNums(x.slice(1), 4)).map(([id, ...c]) => [id, c]));
     TAG.graceUntil = now + (+m.grace || 0); TAG.endUntil = now + (+m.end || 0);
     TAG.last = m.last && typeof m.last.v === 'string' ? m.last : null;
     TAG.roundEndAt = now + (+m.left || 0);
     TAG.win = ['it', 'surv', 'monster'].includes(m.win) ? m.win : null;
     TAG.dead = new Set(Array.isArray(m.dead) ? m.dead.filter(x => typeof x === 'string') : []);
+    TAG.bhp = Number.isFinite(+m.bh) ? THREE.MathUtils.clamp(+m.bh, 0, BOSS_HP) : BOSS_HP;
   }
   TAG.scores = Array.isArray(m.sc) ? m.sc.filter(r => Array.isArray(r) && r.length === 5).slice(0, 10) : [];
   const newRound = TAG.phase === 'play' && tagSeen.round !== TAG.round;
@@ -3107,6 +2944,7 @@ function applyTagState(m) {
     else toast('MANCHE FINIE ! LES CHATS GAGNENT', '#ffd43b', 3500);
   }
   if (TAG.phase === 'play' && tagSeen.round !== TAG.round) TAG.warned = new Set();
+  bossOnState();
   tagSeen.round = TAG.round; tagSeen.phase = TAG.phase; tagSeen.it = new Set(TAG.it); tagSeen.step = TAG.step;
   refreshTagColors();
   drawScreen();
@@ -3122,7 +2960,6 @@ const MAP_ARRIVAL = { foret: [MAP3.x, 0, MAP3.z + 14.5 * MAP_K], terrier: [MAP2.
   ruines: [MAP5.x, 0, MAP5.z + 14.5 * MAP_K], chantier: [MAP6.x, 0, MAP6.z + 14.5 * MAP_K] };
 const inRound = (id = net.myId) => TAG.players.has(id);
 function startMonsterRound() {
-  offerRoles();
   if (!inRound()) return;                              // arrivé pendant la manche : on attend dans l'Antre
   const map = TAG.map, [ax, , az] = MAP_ARRIVAL[map];
   if (TAG.variant === 'shape') {
@@ -3132,7 +2969,7 @@ function startMonsterRound() {
   } else if (iAmMonster()) {
     // 1 MONSTRE : le monstre est grand tout de suite, loin de l'arrivée des autres
     applyMyLook('big');
-    teleportTo(randomSpot(map, ax, az, 9));
+    teleportTo(TAG.variant === 'boss' ? bossSpot(map, ax, az) : randomSpot(map, ax, az, 9));
   } else {
     if (ME.look !== 'base') applyMyLook('base');
     teleportTo([ax + (Math.random() * 2 - 1) * 2, 0, az + (Math.random() * 2 - 1) * 1]);
@@ -3175,6 +3012,8 @@ function monsterAnnounce() {
     }
     else toast(MAP_NAME[TAG.map] + ' - ' + MODE_NAME[TAG.variant] + ' : ' + (shape ? 'UN SHAPESHIFTER SE CACHE PARMI VOUS !'
       : names + (TAG.it.size > 1 ? ' SONT LES MONSTRES' : ' EST LE MONSTRE') + ', CACHE-TOI ! (' + wake + ' S)'), '#ff6b6b', 4000);
+    if (TAG.variant === 'boss' && inRound()) toast(iAmMonster() ? 'TU ES LE BOSS ! 100 PV - TU TE REVEILLES DANS ' + wake + ' S'
+      : names + ' EST LE BOSS ! TA CLASSE : ' + CLASS_NAME[ME.cls] + ' (Y = CHANGER)', '#ff922b', 5000);
   } else if (TAG.phase === 'play' && TAG.last && TAG.last.round === TAG.round) {
     const key = TAG.round + ':' + TAG.last.v;
     if (key !== tagSeen.lastKey) {
@@ -3192,6 +3031,7 @@ function monsterAnnounce() {
     const who = shape && monster !== net.myId ? ' (LE SHAPESHIFTER ETAIT ' + nameOf(monster) + ')' : '';
     if (TAG.win === 'monster' ? iAmMonster() : (!iAmMonster() && !TAG.dead.has(net.myId) && inRound())) addWin(TAG.win === 'monster');
     if (TAG.win === 'monster') toast((iAmMonster() ? 'TU AS GAGNE ! TOUT LE MONDE EST MORT' : 'LE MONSTRE A GAGNE ! ON REFAIT') + who, '#ffd43b', 4000);
+    else if (TAG.variant === 'boss' && TAG.bhp <= 0) toast(iAmMonster() ? 'TU ES VAINCU ! LES GORILLES GAGNENT' : 'LE BOSS EST VAINCU ! LES GORILLES GAGNENT', '#69db7c', 4000);
     else toast((iAmMonster() || TAG.dead.has(net.myId) || !inRound() ? 'TEMPS FINI : LES GORILLES ONT SURVECU' : 'TU AS SURVECU ! TU GAGNES') + who, '#69db7c', 4000);
   }
 }
@@ -3247,7 +3087,8 @@ let aWasDown = false;
 function checkAButton() {
   let down = false;
   [0, 1].forEach(i => { const gp = inputSources[i]?.gamepad; if (handedness[i] === 'left' && gp?.buttons?.[5]?.pressed) down = true; });   // Y (manette gauche) : se transformer
-  if (down && !aWasDown && (canPickLook() || canShift())) {
+  if (down && !aWasDown && canPickClass()) cycleClass();   // (Be the monster : choisir sa classe pour le mode BOSS)
+  else if (down && !aWasDown && (canPickLook() || canShift())) {
     applyMyLook(ME.look === 'big' ? 'base' : 'big');
     toast(ME.look === 'big' ? 'MONSTRE !' : 'GORILLE NORMAL', '#ff6b6b', 1200); buzz(0.8, 150); drawScreen();
   }
@@ -3294,7 +3135,7 @@ const toastCanvas = document.createElement('canvas');
 toastCanvas.width = 1024; toastCanvas.height = 128;
 const toastTex = new THREE.CanvasTexture(toastCanvas);
 const toastMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.15),
-  new THREE.MeshBasicMaterial({ map: toastTex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+  new THREE.MeshBasicMaterial({ map: toastTex, transparent: true, depthTest: false, depthWrite: false }));
 toastMesh.position.set(0, 0.12, -1.3);
 toastMesh.renderOrder = 20;
 toastMesh.visible = false;
@@ -3403,10 +3244,8 @@ const IT_SPEED = 1.12, IT_WALL_GRIP = 1.5;
 function applyItBoost() {
   const boost = iAmIt() || (!!net.myId && lastSurvivorId() === net.myId);   // le chat (Infection) ou le dernier survivant (Monster)
   const mini = ME.look === 'big' && playerSize === SMALL_MONSTER;
-  const nin = myLookKey === 'ninja', ns = ghosting() ? NINJA_SLOW : 1;
-  const cri = screaming();               // la Gueule qui crie : beaucoup plus rapide
-  PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1) * (mini ? MINI_JUMP : 1) * (cri ? SCREAM_JUMP : 1) * (nin ? 1.2 * ns : 1);
-  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1) * (mini ? MINI_SPEED : 1) * (cri ? SCREAM_SPEED : 1) * (nin ? ns / LOOK_SIZE.ninja : 1);
+  PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1) * (mini ? MINI_JUMP : 1);
+  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1) * (mini ? MINI_SPEED : 1);
   PCFG.WALL_GRIP_TIME = boost ? IT_WALL_GRIP : CFG.WALL_GRIP_TIME;
 }
 // le temps qui reste : une annonce à 1 min, 30 s et 10 s ; le tableau et l'écran se remettent à jour chaque seconde
@@ -3563,7 +3402,7 @@ function updateVoice() {
 // Je tape le monstre 5 fois en 4 s (mes mains qui le frappent vite) : il me lâche et il est sonné 0,25 s.
 // ---------- Le shapeshifter déguisé en singe est un peu plus grand ----------
 function iAmShifter() { try { return TAG.mode === 'monster' && TAG.variant === 'shape' && TAG.phase === 'play' && iAmMonster() && !deadUntil; } catch (e) { return false; } }
-function updateShiftSize() { if (ME.look !== 'big' && myLookKey !== lookKey()) applyMyLook(ME.look); }
+function updateShiftSize() { if (ME.look !== 'big' && (playerSize === SHIFT_SIZE) !== iAmShifter()) applyMyLook(ME.look); }
 
 // ---------- Le ping du monstre : toutes les 45 s, il voit (à travers les murs) où sont les gorilles encore en vie ----------
 const PING_EVERY = 45000, PING_SHOW = 4000;
@@ -3578,7 +3417,7 @@ const pingMat = (() => {
 const pingMarks = [];
 function updatePing() {
   const now = performance.now();
-  const on = TAG.mode === 'monster' && TAG.phase === 'play' && iAmMonster() && !deadUntil && !iAmGueule();   // (la Gueule a son cri à la place)
+  const on = TAG.mode === 'monster' && TAG.phase === 'play' && iAmMonster() && !deadUntil;
   if (!on) { pingAt = 0; pingUntil = 0; }
   else if (!pingAt) pingAt = now + PING_EVERY;
   else if (now >= pingAt) {
@@ -3592,10 +3431,10 @@ function updatePing() {
       o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.6);
     } catch (e) { }
   }
-  const show = [], cri = screaming();
-  if (now < pingUntil || cri) remotes.forEach((r, id) => { if (!TAG.it.has(id) && !TAG.dead.has(id) && r.av.root.visible) show.push(r.head); });
+  const show = [];
+  if (now < pingUntil) remotes.forEach((r, id) => { if (!TAG.it.has(id) && !TAG.dead.has(id) && r.av.root.visible) show.push(r.head); });
   while (pingMarks.length < show.length) { const s = new THREE.Sprite(pingMat); s.renderOrder = 20; scene.add(s); pingMarks.push(s); }
-  const cam = camera.getWorldPosition(new THREE.Vector3()), k = cri ? 1 : 1 - Math.max(0, (now - (pingUntil - PING_SHOW)) / PING_SHOW);
+  const cam = camera.getWorldPosition(new THREE.Vector3()), k = 1 - Math.max(0, (now - (pingUntil - PING_SHOW)) / PING_SHOW);
   pingMarks.forEach((s, i) => {
     s.visible = i < show.length;
     if (!s.visible) return;
@@ -3604,686 +3443,6 @@ function updatePing() {
     s.scale.set(sc, sc, 1);
     s.material.opacity = Math.min(1, k * 2);
   });
-}
-
-// ---------- LA GUEULE : elle ne voit presque rien… sauf quand elle CRIE ----------
-// A (manette droite) : pendant 15 s elle voit tout (et les gorilles à travers les murs) et va beaucoup plus vite.
-// Après le cri, il faut attendre 45 s. La barre en bas de l'écran montre où ça en est.
-const SCREAM_TIME = 15000, SCREAM_COOLDOWN = 45000;
-const SCREAM_JUMP = 1.5, SCREAM_SPEED = 1.8;     // force des élans et vitesse max pendant le cri
-const BLIND_NEAR = 0.3, BLIND_FAR = 3.5;         // m : jusqu'où elle voit sans crier
-let screamUntil = 0, screamReadyAt = 0, screamWas = false, screamRound = '', blindOn = false;
-// je suis la Gueule (en manche, ou tout seul dans la salle pour s'entraîner)
-function iAmGueule() {
-  return ME.look === 'big' && WINS.skin === 'gueule' && !deadUntil && TAG.mode === 'monster' && (TAG.phase === 'wait' || (TAG.phase === 'play' && iAmMonster()));
-}
-function screaming() { return performance.now() < screamUntil && iAmGueule(); }
-function gueuleBlind() { return iAmGueule() && !screaming(); }
-function tryScream() {
-  const now = performance.now();
-  if (!iAmGueule() || monsterAsleep() || now < screamReadyAt) return;
-  screamUntil = now + SCREAM_TIME;
-  screamReadyAt = screamUntil + SCREAM_COOLDOWN;
-  screamSound();
-  buzz(1, 800);
-  if (net.online()) net.send({ t: 'scream' });
-}
-// un hurlement grave et rauque (p = d'où il vient ; rien = c'est moi)
-function screamSound(p) {
-  try {
-    const A = ac(), t = A.currentTime, len = 1.8, vol = p ? Math.max(0.15, 1 / (1 + p.distanceTo(myHead()) * 0.06)) : 0.8;
-    const out = A.createGain();
-    out.gain.setValueAtTime(0.0001, t); out.gain.exponentialRampToValueAtTime(0.5 * vol, t + 0.12);
-    out.gain.setValueAtTime(0.5 * vol, t + 1.1); out.gain.exponentialRampToValueAtTime(0.0001, t + len);
-    out.connect(A.destination);
-    [1, 1.52, 2.03].forEach((h, i) => {
-      const o = A.createOscillator(), g = A.createGain();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(110 * h, t); o.frequency.exponentialRampToValueAtTime(430 * h, t + 0.35); o.frequency.exponentialRampToValueAtTime(80 * h, t + len);
-      g.gain.value = 0.4 / (i + 1);
-      o.connect(g).connect(out); o.start(t); o.stop(t + len);
-    });
-    const s = A.createBufferSource(), f = A.createBiquadFilter();
-    s.buffer = getNoise(); s.loop = true; f.type = 'bandpass'; f.Q.value = 0.8;
-    f.frequency.setValueAtTime(700, t); f.frequency.exponentialRampToValueAtTime(2200, t + 0.4); f.frequency.exponentialRampToValueAtTime(400, t + len);
-    s.connect(f).connect(out); s.start(t); s.stop(t + len);
-  } catch (e) { /* pas de son */ }
-}
-// la barre du cri, en bas de la vue
-const cryCanvas = document.createElement('canvas');
-cryCanvas.width = 768; cryCanvas.height = 128;
-const cryTex = new THREE.CanvasTexture(cryCanvas);
-const cryHud = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.12),
-  new THREE.MeshBasicMaterial({ map: cryTex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
-cryHud.position.set(0, -0.48, -1.3); cryHud.rotation.x = -0.35;
-cryHud.renderOrder = 21; cryHud.frustumCulled = false; cryHud.visible = false;
-camera.add(cryHud);
-let cryShown = '';
-function drawCry(now) {
-  let text, color, k;
-  if (now < gunStunUntil) { text = 'ASSOMME !'; color = '#ffd43b'; k = (gunStunUntil - now) / GUN_STUN; }
-  else if (now < punchedUntil) { text = 'FRAPPE ! ATTRAPE-LE !'; color = '#ffd43b'; k = (punchedUntil - now) / PUNCH_MAX; }
-  else if (monsterAsleep()) { text = 'TU DORS ENCORE...'; color = '#868e96'; k = 0; }
-  else if (now < screamUntil) { text = 'CRI : ' + Math.ceil((screamUntil - now) / 1000) + ' S'; color = '#ff4d4d'; k = (screamUntil - now) / SCREAM_TIME; }
-  else if (now < screamReadyAt) { text = 'RECHARGE : ' + Math.ceil((screamReadyAt - now) / 1000) + ' S'; color = '#ffd43b'; k = 1 - (screamReadyAt - now) / SCREAM_COOLDOWN; }
-  else { text = 'CRI PRET : BOUTON A'; color = '#69db7c'; k = 1; }
-  drawBar(text, color, k);
-}
-function drawBar(text, color, k) {
-  const key = text + Math.round(k * 100);
-  if (key === cryShown) return;
-  cryShown = key;
-  const g = cryCanvas.getContext('2d');
-  g.clearRect(0, 0, 768, 128);
-  g.fillStyle = 'rgba(0,0,0,0.65)'; g.fillRect(0, 0, 768, 128);
-  g.fillStyle = color; g.font = `${Math.min(32, Math.floor(730 / text.length))}px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(text, 384, 46);
-  g.fillStyle = '#343a40'; g.fillRect(24, 86, 720, 26);
-  g.fillStyle = color; g.fillRect(24, 86, 720 * THREE.MathUtils.clamp(k, 0, 1), 26);
-  cryTex.needsUpdate = true;
-}
-window.addEventListener('keydown', e => { if (e.code === 'KeyC' && !e.repeat) tryScream(); });   // (sur un PC : touche C)
-function updateScream() {
-  const now = performance.now();
-  // nouvelle manche : le cri est prêt
-  const round = TAG.mode + TAG.round;
-  if (round !== screamRound) { screamRound = round; screamUntil = screamReadyAt = 0; }
-  let down = false;
-  [0, 1].forEach(i => { if (handedness[i] === 'right' && inputSources[i]?.gamepad?.buttons?.[4]?.pressed) down = true; });   // A (manette droite)
-  if (down && !screamWas) tryScream();
-  screamWas = down;
-  // la vue : noire au-delà de quelques mètres, sauf pendant le cri
-  const blind = gueuleBlind();
-  if (blind) {
-    scene.fog.near = BLIND_NEAR; scene.fog.far = BLIND_FAR;
-    scene.fog.color.set(0x000000); scene.background.set(0x000000);
-    sky.visible = false;
-  } else if (blindOn) { sky.visible = true; applySky(skyZone); }
-  blindOn = blind;
-  // les gorilles en vie, à travers les murs
-  const cri = screaming();
-  remotes.forEach((r, id) => { if (cri && !TAG.it.has(id) && !TAG.dead.has(id) && !r.rag) { ghostOff(r.av); xrayOn(r.av); } else xrayOff(r.av); });
-  cryHud.visible = iAmGueule();
-  if (cryHud.visible) drawCry(now);
-}
-
-// ---------- Les ondes : quand un gorille touche le sol (main ou corps), la Gueule voit une onde partir de là ----------
-// Une main qui reste posée n'en fait qu'une : un gorille qui ne bouge plus est invisible.
-const WAVE_TIME = 1400, NINJA_WAVE_TIME = 650;                 // ms
-const waves = Array.from({ length: WAVE_MAX }, () => ({ start: -1e9 }));
-// jusqu'où l'onde va dans chaque direction avant un mur. On regarde un peu au-dessus du sol, pour que
-// l'onde passe par-dessus les marches et les caisses ; plus bas si on est sous quelque chose (tunnel).
-function waveLimits(p, row) {
-  const near = solids.filter(b => b.max.x > p.x - FIGHT_WAVE_R && b.min.x < p.x + FIGHT_WAVE_R && b.max.z > p.z - FIGHT_WAVE_R && b.min.z < p.z + FIGHT_WAVE_R);
-  let hits = [];
-  for (const up of [1.2, 0.6, 0.3]) {
-    const y = p.y + up;
-    hits = near.filter(b => b.min.y < y && b.max.y > y);
-    if (!hits.some(b => p.x > b.min.x && p.x < b.max.x && p.z > b.min.z && p.z < b.max.z)) break;
-  }
-  for (let j = 0; j < WAVE_DIRS; j++) {
-    const a = (j + 0.5) / WAVE_DIRS * Math.PI * 2 - Math.PI, dx = Math.cos(a), dz = Math.sin(a);
-    let lim = 99;
-    for (const b of hits) {
-      const x1 = (b.min.x - p.x) / dx, x2 = (b.max.x - p.x) / dx, z1 = (b.min.z - p.z) / dz, z2 = (b.max.z - p.z) / dz;
-      const t0 = Math.max(Math.min(x1, x2), Math.min(z1, z2)), t1 = Math.min(Math.max(x1, x2), Math.max(z1, z2));
-      if (t0 <= t1 && t1 > 0) lim = Math.min(lim, Math.max(t0, 0));
-    }
-    waveLim.image.data[row * WAVE_DIRS + j] = lim;
-  }
-  waveLim.needsUpdate = true;
-}
-function addWave(p, now, id) {
-  let i = 0;
-  waves.forEach((w, k) => { if (w.start < waves[i].start) i = k; });   // la plus vieille laisse sa place
-  waves[i].start = now; waves[i].id = id; waves[i].kind = isNinja(id) ? 1 : isFighter(id) ? 2 : 0;
-  waveUni.uWaves.value[i].set(p.x, p.y, p.z, 0);
-  waveLimits(p, i);
-}
-const _wp = new THREE.Vector3();
-function updateWaves() {
-  const now = performance.now(), on = iAmGueule();
-  if (on) remotes.forEach((r, id) => {
-    if (r.tgt.gh) waves.forEach(w => { if (w.id === id) w.start = -1e9; });       // le ninja invisible : ses ondes disparaissent
-    if (TAG.it.has(id) || TAG.dead.has(id) || r.rag || r.tgt.gh || !r.av.root.visible) { r.ground = null; return; }
-    const s = r.av.size || 1, m = r.tgt;
-    const spots = [[m.hands[0].p, HAND_RADIUS * s, 0], [m.hands[1].p, HAND_RADIUS * s, 0], [m.h, CFG.BODY_RADIUS * s, CFG.BODY_DROP * s]];
-    r.ground = r.ground || [false, false, false];
-    spots.forEach(([p, rad, drop], k) => {
-      _wp.set(p[0], p[1] - drop, p[2]);
-      const hit = deepestIn(solids, _wp, rad + (r.ground[k] ? 0.1 : 0.04));   // (un peu de marge : une main qui tremble ne refait pas d'onde)
-      const floor = !!hit && hit.normal.y >= CFG.FLOOR_MIN_UP;
-      if (floor && !r.ground[k]) addWave(hit.point, now, id);
-      r.ground[k] = floor;
-    });
-  });
-  let any = false;
-  waves.forEach((w, i) => {
-    const age = (now - w.start) / (w.kind === 1 ? NINJA_WAVE_TIME : WAVE_TIME);
-    waveUni.uWaves.value[i].w = on && age < 1 ? age + 2 * (w.kind || 0) : -1;
-    if (on && age < 1) any = true;
-  });
-  waveUni.uWaveOn.value = any ? 1 : 0;
-}
-
-// ---------- LES ROLES (Be the monster) : HEALER ou SHERIF, choisi au début de chaque manche ----------
-// L'objet est accroché à la hanche droite : on le prend avec la gâchette du côté (grip), on le lâche → il y retourne.
-// HEALER : son bandage touche un gorille (ou lui-même) → ses bras repoussent ; il touche un corps → il le ranime,
-//   mais alors le bandage disparaît pour le reste de la manche.
-// SHERIF : 3 balles par manche, une toutes les 15 s (gâchette). Sur un monstre : assommé. Sur le shapeshifter déguisé :
-//   il meurt et la manche est gagnée. Sur un vrai gorille : le gorille ET le shérif meurent. Plus de balle → il prend
-//   celles d'un shérif mort. (Le shapeshifter a un rôle aussi, mais son objet est faux.)
-// C'est l'hôte qui décide de tout (TAG.roles, TAG.corpses).
-// NINJA : plus petit, pas de lampe ; B → presque transparent quelques secondes (plus d'ondes, un peu moins rapide).
-//   Ses ondes sont grandes mais durent moins longtemps.
-// FIGHTER : ses coups de poing bloquent le monstre 0,5 s chacun, sans attente ; en rafale, ça s'additionne.
-//   Le monstre bloqué peut quand même attraper. Les ondes du fighter sont plus grandes.
-const ROLES = ['heal', 'sher', 'ninj', 'figh'];
-const PUNCH_STUN = 500, PUNCH_MAX = 2000;   // ms ; une rafale bloque au plus 2 s après le dernier coup
-const PUNCH_SPEED = 1.2;                    // m/s : la vitesse de la main (par rapport au corps)
-function isFighter(id) { try { const x = roleOf(id); return !!x && x.r === 'figh' && isAlive(id); } catch (e) { return false; } }
-const fist = [{ p: null, touch: false, at: 0 }, { p: null, touch: false, at: 0 }];
-function updatePunch(now, dt) {
-  const x = canUse();
-  if (!x || x.r !== 'figh' || isFake(net.myId) || carriedBy || now < TAG.graceUntil) { fist.forEach(f => { f.p = null; f.touch = true; }); return; }
-  // ce qu'on peut taper sur chaque monstre visible
-  const targets = [];
-  remotes.forEach((r, id) => {
-    if (!TAG.it.has(id) || r.av.look !== 'big' || r.rag) return;
-    const pts = [r.head], c = r.av.crawlerOn && r.av.crawler;
-    if (c) ['Head', 'Chest', 'Spine', 'Hips'].forEach(n => { if (c.bones[n]) pts.push(c.bones[n].getWorldPosition(new THREE.Vector3())); });
-    else pts.push(r.av.bones.Torse.getWorldPosition(new THREE.Vector3()));
-    targets.push({ id, pts, rad: Math.max(0.4, 0.7 * (r.av.size || 1)) });
-  });
-  fist.forEach((f, i) => {
-    const p = handMeshes[i].position, rel = p.clone().sub(rig.position);
-    const speed = f.p && dt > 0 ? rel.distanceTo(f.p) / dt : 0;
-    f.p = rel;
-    const hit = myArmGone(i) ? null : targets.find(t => t.pts.some(q => q.distanceTo(p) < t.rad));
-    if (hit && !f.touch && speed > PUNCH_SPEED && now - f.at > 100) {
-      f.at = now;
-      try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.9, 80); } catch (e) { }
-      net.send({ t: 'punch', v: hit.id });
-      gotPunch(hit.id);
-    }
-    f.touch = !!hit;
-  });
-}
-// quelqu'un (v) a pris un coup de poing
-function gotPunch(v) {
-  const now = performance.now(), h = headOfId(v);
-  if (h) punchSound(h);
-  if (v !== net.myId || deadUntil) return;
-  punchedUntil = Math.min(now + PUNCH_MAX, Math.max(now, punchedUntil) + PUNCH_STUN);
-  buzz(1, 150);
-}
-function punchSound(p) {
-  try {
-    const A = ac(), t = A.currentTime, vol = 0.9 / (1 + p.distanceTo(myHead()) * 0.2);
-    const o = A.createOscillator(), g = A.createGain(), n = A.createBufferSource(), f = A.createBiquadFilter();
-    o.frequency.setValueAtTime(160, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.15);
-    n.buffer = getNoise(); f.type = 'lowpass'; f.frequency.value = 1400;
-    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-    o.connect(g); n.connect(f).connect(g); g.connect(A.destination);
-    o.start(t); o.stop(t + 0.2); n.start(t); n.stop(t + 0.08);
-  } catch (e) { /* pas de son */ }
-}
-const VANISH_TIME = 5000, VANISH_WAIT = 25000, NINJA_SLOW = 0.8;
-let vanishUntil = 0, vanishReadyAt = 0;
-function isNinja(id) { try { const x = roleOf(id); return !!x && x.r === 'ninj' && isAlive(id); } catch (e) { return false; } }
-function ghosting() { try { return performance.now() < vanishUntil && isNinja(net.myId) && !isFake(net.myId) && !deadUntil; } catch (e) { return false; } }
-function tryVanish() {
-  const now = performance.now();
-  if (!canUse() || isFake(net.myId) || now < vanishReadyAt) { buzz(0.2, 40); return; }
-  vanishUntil = now + VANISH_TIME; vanishReadyAt = vanishUntil + VANISH_WAIT;
-  buzz(0.6, 150);
-}
-window.addEventListener('keydown', e => { if (e.code === 'KeyV' && !e.repeat && isNinja(net.myId)) tryVanish(); });   // (sur un PC : touche V)
-const SHOT_WAIT = 15000, AMMO = 3, GUN_STUN = 3000, GUN_RANGE = 60;
-const ROLE_TIME = 12000;                // ms pour choisir (après : au hasard)
-const HIP_REACH = 0.28, TOUCH = 0.8;    // m
-const eatenIds = new Set();             // (hôte) ceux que la Gueule vient de manger
-let toolHand = -1;                      // la main qui tient mon objet (-1 = à la hanche)
-let punchedUntil = 0;                   // frappé par un fighter : je ne bouge plus (mais je peux attraper)
-let revivePos = null, gunStunUntil = 0, roleUntil = 0, rolePicked = false, myShotAt = -1e9;
-const isAlive = id => TAG.mode === 'monster' && TAG.phase === 'play' && TAG.players.has(id) && !TAG.dead.has(id) && roomIds().includes(id);
-const roleOf = id => TAG.mode === 'monster' && TAG.phase === 'play' ? TAG.roles.get(id) || null : null;
-const isFake = id => TAG.it.has(id);    // le shapeshifter : son objet ne marche pas
-const headOfId = id => id === net.myId ? myHead() : remotes.get(id)?.head;
-
-// --- (hôte) les décisions
-function hostRole(id, r) {
-  if (TAG.mode !== 'monster' || TAG.phase !== 'play' || !TAG.players.has(id) || TAG.roles.has(id) || !ROLES.includes(r)) return;
-  if (TAG.it.has(id) && TAG.variant !== 'shape') return;
-  TAG.roles.set(id, { r, ammo: r === 'sher' ? AMMO : 0, used: false, shotAt: -1e9 });
-  sendTagState(performance.now());
-}
-function mayShoot(id) {
-  const x = roleOf(id), now = performance.now();
-  return !!x && x.r === 'sher' && isAlive(id) && !isFake(id) && x.ammo > 0 && now >= TAG.graceUntil && now - x.shotAt > SHOT_WAIT - 500;
-}
-function hostShot(id, hit) {
-  if (!mayShoot(id)) return;
-  const x = TAG.roles.get(id), now = performance.now();
-  x.ammo--; x.shotAt = now;
-  let res = null;
-  if (hit && hit !== id && isAlive(hit)) {
-    if (!TAG.it.has(hit)) {                              // un vrai gorille : les deux meurent
-      res = { k: 'die', v: [hit, id] };
-      hostDead(hit, now, id); hostDead(id, now, id);
-    } else if (TAG.variant === 'shape' && (hit === net.myId ? ME.look : remotes.get(hit).av.look) !== 'big') {
-      res = { k: 'die', v: [hit] };                      // le shapeshifter déguisé : il meurt, les gorilles gagnent
-      TAG.players.forEach(p => { if (isAlive(p) && !TAG.it.has(p)) { const s = statOf(p); s.wins++; s.best = Math.max(s.best, now - TAG.roundStart); } });
-      TAG.phase = 'end'; TAG.win = 'surv'; TAG.endUntil = now + TAG_END;
-    } else res = { k: 'stun', v: [hit] };
-  }
-  sendTagState(now);
-  if (res) { res.t = 'shotres'; net.send(res); applyShot(res); }
-}
-const nearCorpse = (id, v) => { const c = TAG.corpses.get(v), h = headOfId(id); return !!c && !!h && TAG.dead.has(v) && Math.hypot(h.x - c[0], h.y - c[1], h.z - c[2]) < 4; };
-function hostRevive(id, v) {
-  const x = roleOf(id);
-  if (!x || x.r !== 'heal' || x.used || !isAlive(id) || isFake(id) || !roomIds().includes(v) || !nearCorpse(id, v)) return;
-  x.used = true;
-  const p = TAG.corpses.get(v).slice(0, 3);
-  TAG.dead.delete(v); TAG.corpses.delete(v);
-  TAG.last = null;
-  sendTagState(performance.now());
-  net.send({ t: 'revived', v, p });
-  if (v === net.myId) reviveMe(p);
-}
-function hostLoot(id, v) {
-  const x = roleOf(id), y = roleOf(v);
-  if (!x || !y || x.r !== 'sher' || y.r !== 'sher' || x.ammo > 0 || y.ammo <= 0 || !isAlive(id) || isFake(id) || !nearCorpse(id, v)) return;
-  x.ammo = y.ammo; y.ammo = 0;
-  sendTagState(performance.now());
-}
-function hostHeal(id, v) {
-  const x = roleOf(id), a = headOfId(id), b = headOfId(v);
-  if (!x || x.r !== 'heal' || x.used || !isAlive(id) || isFake(id) || !isAlive(v) || !a || !b || a.distanceTo(b) > 4) return;
-  net.send({ t: 'healed', v });
-  healArms(v);
-}
-
-// --- ce qui m'arrive
-function reviveMe(p) {
-  if (!isNums(p, 3)) return;
-  if (ME.look !== 'base') applyMyLook('base');
-  TAG.dead.delete(net.myId);
-  if (deadUntil && performance.now() < deadUntil) revivePos = p;   // encore dans le noir : j'irai là en me réveillant
-  else teleportTo(p);
-  buzz(0.8, 300); tagSound('start');
-}
-// les bras arrachés repoussent tout de suite
-function healArms(v) {
-  const av = playerAv(v);
-  if (!av) return;
-  armless.forEach(x => { if (x.av === av) x.until = 0; });
-  if (v === net.myId) buzz(0.5, 200);
-}
-// le résultat d'une balle (décidé par l'hôte)
-function applyShot(m) {
-  if (!Array.isArray(m.v)) return;
-  for (const v of m.v) {
-    if (v === net.myId) {
-      if (m.k === 'stun') {
-        stunUntil = gunStunUntil = performance.now() + GUN_STUN;
-        [0, 1].forEach(i => { if (held[i] && held[i].type !== 'prop') { if (held[i].type === 'head') unstretchHead(victimTete(held[i].v)); removeTear(held[i].tear); held[i] = null; } });
-        buzz(1, 800);
-      } else if (!deadUntil) { bloodBurst(myHead(), 60); carriedBy = null; loseMyHead(); }
-    } else if (m.k !== 'stun') {
-      const r = remotes.get(v);
-      if (r && !r.rag) { bloodBurst(r.head, 90); squishSound(r.head); startRagdoll(r); }
-    }
-  }
-}
-
-// --- les objets (pistolet, bandage)
-const toolMat = (c, metal = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: metal ? 0.35 : 0.8, metalness: metal });
-const GUN_DARK = toolMat(0x3b4048, 0.6), GUN_WOOD = toolMat(0x7a4a24), BAND_WHITE = toolMat(0xf4f1ea), BAND_RED = toolMat(0xd62828);
-// un morceau : forme, matière, position ; tout pointe vers -z (l'avant)
-function part(g, geo, mat, x, y, z, rx = 0, rz = 0) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.set(rx, 0, rz); m.castShadow = true; g.add(m); return m; }
-const GUN_GEO = { barrel: new THREE.CylinderGeometry(0.014, 0.016, 0.17, 12), frame: new THREE.BoxGeometry(0.032, 0.05, 0.1), drum: new THREE.CylinderGeometry(0.028, 0.028, 0.05, 10), grip: new THREE.BoxGeometry(0.03, 0.1, 0.042) };
-const BAND_GEO = { roll: new THREE.CylinderGeometry(0.055, 0.055, 0.075, 20), core: new THREE.CylinderGeometry(0.018, 0.018, 0.08, 12), a: new THREE.BoxGeometry(0.014, 0.004, 0.05), b: new THREE.BoxGeometry(0.05, 0.004, 0.014), tail: new THREE.BoxGeometry(0.075, 0.1, 0.005) };
-function makeTool(kind) {
-  const g = new THREE.Group();
-  if (kind === 'sher') {
-    part(g, GUN_GEO.barrel, GUN_DARK, 0, 0.035, -0.15, Math.PI / 2);
-    part(g, GUN_GEO.frame, GUN_DARK, 0, 0.02, -0.03);
-    part(g, GUN_GEO.drum, GUN_DARK, 0, 0.03, -0.045, Math.PI / 2);
-    part(g, GUN_GEO.grip, GUN_WOOD, 0, -0.045, 0.03, 0.35);
-  } else {
-    part(g, BAND_GEO.roll, BAND_WHITE, 0, 0, 0, 0, Math.PI / 2);
-    part(g, BAND_GEO.core, GUN_WOOD, 0, 0, 0, 0, Math.PI / 2);
-    part(g, BAND_GEO.tail, BAND_WHITE, 0, -0.06, -0.053);
-    part(g, BAND_GEO.a, BAND_RED, 0, 0.056, 0); part(g, BAND_GEO.b, BAND_RED, 0, 0.056, 0);
-  }
-  scene.add(g);
-  return { kind, g };
-}
-// la hanche droite de quelqu'un, d'après sa tête
-const _hf = new THREE.Vector3();
-function hipOf(head, headQ, s = 1) {
-  _hf.set(0, 0, -1).applyQuaternion(headQ).setY(0);
-  if (_hf.lengthSq() < 1e-6) _hf.set(0, 0, -1);
-  _hf.normalize();
-  const yaw = Math.atan2(-_hf.x, -_hf.z);
-  return { p: new THREE.Vector3(0.21 * s, -0.38 * s, EYES_FORWARD * AVATAR_SCALE * s - 0.04 * s).applyAxisAngle(Y_AXIS, yaw).add(head), yaw };
-}
-const AIM_Q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, -1), LAMP_DIR_GUN());
-function LAMP_DIR_GUN() { return new THREE.Vector3(0, -0.3, -1).normalize(); }   // vers où pointe la main (comme la lampe)
-const DOWN_Q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
-// pose l'objet de quelqu'un : dans sa main, ou à sa hanche (le canon vers le bas)
-function placeTool(t, head, headQ, s, hand) {
-  t.g.visible = true;
-  t.g.scale.setScalar(s * 1.35);
-  if (hand) { t.g.quaternion.copy(hand.gripQ).multiply(AIM_Q); t.g.position.set(0, 0.03 * s, -0.07 * s).applyQuaternion(t.g.quaternion).add(hand.ball); return; }
-  const h = hipOf(head, headQ, s);
-  t.g.position.copy(h.p);
-  t.g.quaternion.setFromAxisAngle(Y_AXIS, h.yaw);
-  if (t.kind === 'sher') t.g.quaternion.multiply(DOWN_Q);
-}
-// o.tool = l'objet affiché (créé, changé ou caché selon le rôle)
-function showTool(o, role) {
-  const kind = role && (role.r === 'heal' || role.r === 'sher') && !(role.r === 'heal' && role.used) ? role.r : null;
-  if (o.tool && o.tool.kind !== kind) { scene.remove(o.tool.g); o.tool = null; }
-  if (kind && !o.tool) o.tool = makeTool(kind);
-  return o.tool;
-}
-const myTool = {};
-const laser = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 8, 6).translate(0, 4, 0).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
-laser.visible = false; laser.frustumCulled = false; scene.add(laser);
-
-// --- mes gestes
-const canUse = () => { const x = roleOf(net.myId); return x && isAlive(net.myId) && !deadUntil && ME.look !== 'big' && !(x.r === 'heal' && x.used) ? x : null; };
-function takeTool(i) {
-  const x = canUse();
-  if (!x || (x.r !== 'heal' && x.r !== 'sher') || held[i] || myArmGone(i)) return;
-  if (handMeshes[i].position.distanceTo(hipOf(myHead(), camera.quaternion, playerSize).p) > HIP_REACH * playerSize + 0.05) return;
-  toolHand = i;
-  buzz(0.4, 60);
-}
-function useTool(i) { const x = canUse(); if (x && x.r === 'sher') shoot(i); }
-// la distance du premier bloc sur le rayon (o, d)
-function wallDist(o, d, max) {
-  let best = max;
-  for (const b of solids) {
-    let t0 = 0, t1 = best;
-    for (const a of ['x', 'y', 'z']) {
-      if (Math.abs(d[a]) < 1e-9) { if (o[a] < b.min[a] || o[a] > b.max[a]) { t1 = -1; break; } continue; }
-      const u = (b.min[a] - o[a]) / d[a], v = (b.max[a] - o[a]) / d[a];
-      t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v));
-      if (t0 > t1) break;
-    }
-    if (t0 <= t1 && t0 < best) best = t0;
-  }
-  return best;
-}
-// qui est touché ? (le premier joueur sur le rayon, s'il n'y a pas de mur devant)
-function rayPlayer(o, d) {
-  let best = wallDist(o, d, GUN_RANGE), who = null;
-  const tmp = new THREE.Vector3();
-  remotes.forEach((r, id) => {
-    if (!isAlive(id) || r.rag) return;
-    const s = r.av.size || 1, c = r.av.crawlerOn && r.av.crawler;
-    const balls = [[r.head, 0.2 * s], [r.head.clone().add(new THREE.Vector3(0, -CFG.BODY_DROP * s, 0)), 0.27 * s]];
-    if (c) ['Head', 'Chest', 'Spine', 'Hips'].forEach(n => { if (c.bones[n]) balls.push([c.bones[n].getWorldPosition(new THREE.Vector3()), 0.4 * Math.max(s, 0.6)]); });
-    for (const [p, rad] of balls) {
-      const t = tmp.copy(p).sub(o).dot(d);
-      if (t < 0 || t - rad > best) continue;
-      if (tmp.copy(o).addScaledVector(d, t).distanceTo(p) <= rad) { best = t; who = id; }
-    }
-  });
-  return { who, dist: best };
-}
-function aimOf(i) { return new THREE.Vector3(0, 0, -1).applyQuaternion(grips[i].getWorldQuaternion(new THREE.Quaternion()).multiply(AIM_Q)); }
-function shoot(i) {
-  const x = canUse(), now = performance.now();
-  if (!x || x.r !== 'sher') return;
-  if (isFake(net.myId) || x.ammo <= 0 || now < TAG.graceUntil || now - Math.max(myShotAt, x.shotAt) < SHOT_WAIT) { gunSound(null, true); buzz(0.2, 40); return; }
-  myShotAt = now;
-  const o = handMeshes[i].position.clone(), d = aimOf(i), hit = rayPlayer(o, d).who;
-  shotFx(o, d, hit);
-  buzz(1, 150);
-  net.send({ t: 'shot', o: r3(o), d: r3(d), hit });
-  if (net.isHost) hostShot(net.myId, hit);
-}
-// le bruit (clic = le pistolet est vide), l'éclair et le trait de la balle
-function gunSound(p, click) {
-  try {
-    const A = ac(), t = A.currentTime, vol = p ? Math.max(0.12, 1 / (1 + p.distanceTo(myHead()) * 0.08)) : 1;
-    const n = A.createBufferSource(), f = A.createBiquadFilter(), g = A.createGain(), len = click ? 0.04 : 0.5;
-    n.buffer = getNoise(); f.type = click ? 'highpass' : 'lowpass';
-    f.frequency.setValueAtTime(click ? 3000 : 5000, t); if (!click) f.frequency.exponentialRampToValueAtTime(200, t + len);
-    g.gain.setValueAtTime((click ? 0.15 : 0.9) * vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
-    n.connect(f).connect(g).connect(A.destination); n.start(t); n.stop(t + len);
-  } catch (e) { /* pas de son */ }
-}
-const tracers = [];
-const tracerGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 6).translate(0, 0.5, 0).rotateX(Math.PI / 2);
-function shotFx(o, d, hit) {
-  gunSound(o, false);
-  const len = Math.max(0.1, hit && headOfId(hit) ? headOfId(hit).distanceTo(o) : wallDist(o, d, GUN_RANGE));
-  const m = new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, fog: false, depthWrite: false }));
-  m.position.copy(o); m.scale.set(1, 1, len); m.lookAt(o.clone().add(d)); m.frustumCulled = false;
-  scene.add(m);
-  tracers.push({ m, at: performance.now() });
-}
-
-// --- les corps des gorilles morts : couchés par terre jusqu'à la fin de la manche
-const corpseMeshes = new Map();         // id → { av, gun, p }
-function makeCorpse(id, [x, y, z, yaw]) {
-  const color = id === net.myId ? ME.color : String(remotes.get(id)?.color || '#ffffff');
-  const av = makeGorilla(cloneModel(gorillaTemplate), { color });
-  if (!av) return;
-  const q = new THREE.Quaternion().setFromAxisAngle(Y_AXIS, yaw + Math.PI), head = new THREE.Vector3(x, y + 0.9, z);
-  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
-  poseGorilla(av, head, q, ['G', 'D'].map(side => ({ ball: head.clone().add(new THREE.Vector3(0, -0.75, 0)).addScaledVector(right, side === 'D' ? 0.4 : -0.4), gripQ: q, side })));
-  // sur le dos, le milieu du corps sur le point
-  const lie = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(Y_AXIS, Math.PI)).multiply(DOWN_Q);
-  av.root.quaternion.copy(lie);
-  av.root.position.set(x, y + 0.16, z).addScaledVector(Y_AXIS.clone().applyQuaternion(lie), -0.45);
-  scene.add(av.root);
-  corpseMeshes.set(id, { av, p: new THREE.Vector3(x, y + 0.2, z), lie, gun: null });
-}
-function updateCorpses() {
-  const on = TAG.mode === 'monster' && TAG.phase === 'play' && net.online();
-  corpseMeshes.forEach((c, id) => {
-    if (on && TAG.corpses.has(id) && TAG.dead.has(id)) return;
-    scene.remove(c.av.root); if (c.gun) scene.remove(c.gun.g);
-    corpseMeshes.delete(id);
-  });
-  if (!on || !gorillaTemplate) return;
-  TAG.corpses.forEach((c, id) => { if (TAG.dead.has(id) && !corpseMeshes.has(id)) makeCorpse(id, c); });
-  corpseMeshes.forEach((c, id) => {
-    const r = remotes.get(id);
-    c.av.root.visible = !(r && r.rag);                 // (d'abord il s'effondre)
-    // le pistolet d'un shérif mort, posé à côté de lui tant qu'il reste des balles
-    const x = roleOf(id), want = !!x && x.r === 'sher' && x.ammo > 0;
-    if (want && !c.gun) { c.gun = makeTool('sher'); c.gun.g.position.copy(c.p).add(new THREE.Vector3(0.42, -0.14, 0)); c.gun.g.rotation.set(0, 0.6, Math.PI / 2); }
-    if (!want && c.gun) { scene.remove(c.gun.g); c.gun = null; }
-  });
-}
-
-// --- le choix, devant moi au début de la manche : on touche une carte
-const rolePanel = new THREE.Group();
-rolePanel.visible = false;
-rig.add(rolePanel);
-const CARD = {
-  heal: ['HEALER', '#51cf66', ['SOIGNE LES BRAS', 'RANIME UN MORT', '(UNE SEULE FOIS)']],
-  sher: ['SHERIF', '#f2b134', ['3 BALLES', 'ASSOMME LE MONSTRE', 'VISE BIEN !']],
-  ninj: ['NINJA', '#b197fc', ['PETIT, SANS LAMPE', 'BOUTON B :', 'INVISIBLE']],
-  figh: ['FIGHTER', '#ff6b6b', ['FRAPPE LE MONSTRE', 'RAFALE = BLOQUE', 'MAIS BRUYANT']],
-};
-const roleCards = ROLES.map(r => {
-  const c = document.createElement('canvas'); c.width = 320; c.height = 384;
-  const g = c.getContext('2d'), [name, col, lines] = CARD[r];
-  g.fillStyle = '#101820'; g.fillRect(0, 0, 320, 384);
-  g.strokeStyle = col; g.lineWidth = 12; g.strokeRect(6, 6, 308, 372);
-  g.fillStyle = col; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `34px ${PX}`;
-  g.fillText(name, 160, 56);
-  if (r === 'sher') {                                  // un pistolet
-    g.fillStyle = '#9aa3ab'; g.fillRect(80, 130, 160, 34); g.fillRect(110, 150, 60, 34);
-    g.fillStyle = '#8a5a2c'; g.beginPath(); g.moveTo(90, 164); g.lineTo(130, 164); g.lineTo(110, 244); g.lineTo(68, 244); g.fill();
-  } else if (r === 'heal') {                           // une croix
-    g.fillStyle = '#fff'; g.beginPath(); g.arc(160, 182, 70, 0, 6.3); g.fill();
-    g.fillStyle = '#d62828'; g.fillRect(142, 132, 36, 100); g.fillRect(110, 164, 100, 36);
-  } else if (r === 'figh') {                           // un poing
-    g.fillStyle = '#e03131'; g.beginPath(); g.arc(168, 170, 58, 0, 6.3); g.fill(); g.fillRect(118, 170, 80, 48);
-    g.beginPath(); g.arc(112, 188, 26, 0, 6.3); g.fill();
-    g.fillStyle = '#f1f3f5'; g.fillRect(118, 222, 80, 24);
-  } else {                                             // une étoile de ninja
-    g.fillStyle = '#ced4da'; g.beginPath();
-    for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4 - Math.PI / 2, d = k % 2 ? 26 : 76; g.lineTo(160 + Math.cos(a) * d, 182 + Math.sin(a) * d); }
-    g.fill();
-    g.fillStyle = '#101820'; g.beginPath(); g.arc(160, 182, 11, 0, 6.3); g.fill();
-  }
-  g.fillStyle = '#fff'; g.font = `15px ${PX}`;
-  lines.forEach((t, i) => g.fillText(t, 160, 284 + i * 30));
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.36), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false, depthWrite: false, fog: false }));
-  m.renderOrder = 18; m.frustumCulled = false;
-  rolePanel.add(m);
-  return { r, m, t: 0 };
-});
-let offer = [];                         // les 2 cartes tirées au hasard pour moi cette manche
-function offerRoles() {
-  toolHand = -1; myShotAt = -1e9; revivePos = null; rolePicked = false; gunStunUntil = punchedUntil = 0;
-  vanishUntil = vanishReadyAt = 0;
-  offer = [...roleCards];
-  for (let k = offer.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [offer[k], offer[j]] = [offer[j], offer[k]]; }
-  offer.length = 2;
-  roleCards.forEach(c => { c.t = 0; c.m.visible = offer.includes(c); });
-  offer.forEach((c, k) => { c.m.position.set(k ? 0.19 : -0.19, 0, 0); c.m.scale.setScalar(1); });
-  roleUntil = inRound() && (!iAmMonster() || TAG.variant === 'shape') ? performance.now() + ROLE_TIME : 0;
-  if (!roleUntil) return;
-  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).setY(0);
-  if (f.lengthSq() < 1e-6) f.set(0, 0, -1);
-  f.normalize();
-  rolePanel.position.copy(camera.position).addScaledVector(f, 0.5); rolePanel.position.y -= 0.12;
-  rolePanel.rotation.y = Math.atan2(-f.x, -f.z);
-}
-function pickRole(r) {
-  if (rolePicked || !roleUntil) return;
-  rolePicked = true;
-  buzz(0.6, 100);
-  if (net.isHost) hostRole(net.myId, r); else net.send({ t: 'role', r });
-}
-window.addEventListener('keydown', e => {              // (sur un PC : 1 = la carte de gauche, 2 = celle de droite)
-  const c = offer[{ Digit1: 0, Digit2: 1 }[e.code]];
-  if (c) pickRole(c.r);
-});
-
-// --- chaque image
-let touchKey = '', touchTime = 0;
-// on reste `need` secondes au contact → vrai, une fois
-function holdTouch(key, need, dt) {
-  if (key !== touchKey) { touchKey = key; touchTime = 0; }
-  const before = touchTime;
-  touchTime += dt;
-  return before < need && touchTime >= need;
-}
-function updateRoles(now, dt) {
-  const x = roleOf(net.myId);
-  // le choix
-  const asking = roleUntil > 0 && !rolePicked && TAG.mode === 'monster' && TAG.phase === 'play' && !x && !deadUntil;
-  rolePanel.visible = asking && ME.look !== 'big';
-  if (asking) {
-    if (rolePanel.visible) {
-      const c = new THREE.Vector3(), q = new THREE.Vector3();
-      offer.forEach(card => {
-        card.m.getWorldPosition(c);
-        const near = [0, 1].some(i => fingerTip(i, q).distanceTo(c) < 0.14 || handMeshes[i].position.distanceTo(c) < 0.16);
-        card.t = near ? card.t + dt : 0;
-        card.m.scale.setScalar(near ? 1.1 : 1);
-        if (card.t > 0.25) pickRole(card.r);
-      });
-    }
-    if (!rolePicked && now > roleUntil) pickRole(offer[Math.floor(Math.random() * offer.length)].r);
-  }
-  // mon objet et celui des autres
-  const use = canUse();
-  if (!use || (toolHand >= 0 && myArmGone(toolHand))) toolHand = -1;
-  const t = showTool(myTool, use);
-  if (t) placeTool(t, myHead(), camera.quaternion, playerSize, toolHand >= 0 ? { ball: handMeshes[toolHand].position, gripQ: grips[toolHand].getWorldQuaternion(new THREE.Quaternion()) } : null);
-  laser.visible = !!use && use.r === 'sher' && toolHand >= 0;
-  if (laser.visible) { const o = handMeshes[toolHand].position, d = aimOf(toolHand); laser.position.copy(o); laser.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), d); laser.scale.z = wallDist(o, d, 8) / 8; }
-  remotes.forEach((r, id) => {
-    const ok = isAlive(id) && r.av.look !== 'big' && !r.rag && r.av.root.visible;
-    const rt = showTool(r, ok ? roleOf(id) : null);
-    // ninja invisible : presque transparent, et sans son pseudo (le cri de la Gueule le montre quand même)
-    const gh = ok && !!r.tgt.gh && isNinja(id);
-    if (gh !== !!r.gh) { r.gh = gh; r.tag.visible = !gh && !r.rag; }
-    if (gh && !r.av.xray) ghostOn(r.av); else if (!gh) ghostOff(r.av);
-    if (rt) placeTool(rt, r.head, r.headQ, r.av.size || 1, r.tgt.th ? r.hands.find(h => h.side === r.tgt.th) : null);
-  });
-  if (avatar) { if (ghosting()) ghostOn(avatar); else ghostOff(avatar); }
-  updateCorpses();
-  for (let k = tracers.length - 1; k >= 0; k--) {
-    const a = 1 - (now - tracers[k].at) / 180;
-    if (a <= 0) { scene.remove(tracers[k].m); tracers[k].m.material.dispose(); tracers.splice(k, 1); } else tracers[k].m.material.opacity = a;
-  }
-
-  // les gestes : soigner, ranimer, prendre les balles
-  let doing = '', need = 1;
-  if (use && !isFake(net.myId)) {
-    if (use.r === 'heal' && toolHand >= 0) {
-      const p = handMeshes[toolHand].position;
-      let dead = null;
-      corpseMeshes.forEach((c, id) => { if (!dead && c.p.distanceTo(p) < TOUCH) dead = id; });
-      if (dead) {
-        doing = 'REANIMATION'; need = 2;
-        if (holdTouch('revive' + dead, need, dt)) { if (net.isHost) hostRevive(net.myId, dead); else net.send({ t: 'revive', v: dead }); }
-      } else {
-        const hurt = v => armless.some(a => a.av === playerAv(v));
-        let who = null;
-        remotes.forEach((r, id) => { if (!who && isAlive(id) && hurt(id) && Math.min(r.head.distanceTo(p), r.head.clone().add(new THREE.Vector3(0, -CFG.BODY_DROP, 0)).distanceTo(p)) < 0.6) who = id; });
-        if (!who && hurt(net.myId) && myHead().add(new THREE.Vector3(0, -CFG.BODY_DROP, 0)).distanceTo(p) < 0.45) who = net.myId;
-        if (who) {
-          doing = 'SOIN'; need = 1;
-          if (holdTouch('heal' + who, need, dt)) { if (net.isHost) hostHeal(net.myId, who); else net.send({ t: 'heal', v: who }); }
-        }
-      }
-    } else if (use.r === 'sher' && use.ammo <= 0) {
-      let dead = null;
-      corpseMeshes.forEach((c, id) => { const y = roleOf(id); if (!dead && y && y.r === 'sher' && y.ammo > 0 && handMeshes.some((m, i) => !myArmGone(i) && m.position.distanceTo(c.p) < TOUCH)) dead = id; });
-      if (dead) {
-        doing = 'TU PRENDS LES BALLES'; need = 1;
-        if (holdTouch('loot' + dead, need, dt)) { if (net.isHost) hostLoot(net.myId, dead); else net.send({ t: 'loot', v: dead }); }
-      }
-    }
-  }
-  if (!doing) { touchKey = ''; touchTime = 0; }
-  else buzz(0.2, 30);
-
-  // la barre en bas
-  if (iAmGueule()) return;
-  let text = '', color = '#fff', k = 1;
-  if (now < gunStunUntil) { text = 'ASSOMME !'; color = '#ffd43b'; k = (gunStunUntil - now) / GUN_STUN; }
-  else if (now < punchedUntil) { text = 'FRAPPE ! ATTRAPE-LE !'; color = '#ffd43b'; k = (punchedUntil - now) / PUNCH_MAX; }
-  else if (asking && rolePanel.visible) { text = 'TOUCHE TON ROLE : ' + Math.ceil((roleUntil - now) / 1000) + ' S'; k = (roleUntil - now) / ROLE_TIME; }
-  else if (doing) { text = doing + '...'; color = '#69db7c'; k = Math.min(1, touchTime / need); }
-  else if (x && x.r === 'heal' && isAlive(net.myId) && ME.look !== 'big' && !deadUntil) {
-    if (x.used) { text = 'PLUS DE BANDAGE'; color = '#868e96'; k = 0; }
-    else { text = isFake(net.myId) ? 'FAUX BANDAGE' : 'HEALER : BANDAGE'; color = '#69db7c'; }
-  } else if (use && use.r === 'figh') {
-    text = isFake(net.myId) ? 'FAUX FIGHTER' : 'FIGHTER : FRAPPE LE MONSTRE'; color = '#ff6b6b';
-  } else if (use && use.r === 'ninj') {
-    color = '#b197fc';
-    if (isFake(net.myId)) text = 'FAUX NINJA';
-    else if (now < vanishUntil) { text = 'INVISIBLE : ' + Math.ceil((vanishUntil - now) / 1000) + ' S'; color = '#69db7c'; k = (vanishUntil - now) / VANISH_TIME; }
-    else if (now < vanishReadyAt) { text = 'RECHARGE : ' + Math.ceil((vanishReadyAt - now) / 1000) + ' S'; color = '#ffd43b'; k = 1 - (vanishReadyAt - now) / VANISH_WAIT; }
-    else text = 'NINJA : BOUTON B';
-  } else if (use && use.r === 'sher') {
-    const wait = Math.max(myShotAt, use.shotAt) + SHOT_WAIT - now;
-    color = '#f2b134';
-    if (isFake(net.myId)) text = 'FAUX PISTOLET';
-    else if (use.ammo <= 0) { text = 'VIDE : TROUVE UN SHERIF MORT'; color = '#868e96'; k = 0; }
-    else if (monsterAsleep()) text = 'BALLES : ' + use.ammo + ' (LE MONSTRE DORT)';
-    else if (wait > 0) { text = 'BALLES : ' + use.ammo + ' - ' + Math.ceil(wait / 1000) + ' S'; color = '#ffd43b'; k = 1 - wait / SHOT_WAIT; }
-    else text = 'BALLES : ' + use.ammo + ' - PRET';
-  }
-  cryHud.visible = !!text;
-  if (text) drawBar(text, color, k);
 }
 
 // ---------- La lampe : B (manette droite) l'allume / l'éteint ; les autres voient le faisceau ----------
@@ -4299,9 +3458,7 @@ const myBeam = {};
 function updateLamp() {
   let down = false, ri = -1;
   [0, 1].forEach(i => { if (handedness[i] === 'right') { ri = i; if (inputSources[i]?.gamepad?.buttons?.[5]?.pressed) down = true; } });   // B (manette droite)
-  const nin = isNinja(net.myId) && ME.look !== 'big';
-  if (nin) myLamp = false;                        // le ninja n'a pas de lampe : B le rend invisible
-  if (down && !lampWas) { if (nin) tryVanish(); else { myLamp = !myLamp; buzz(0.3, 40); } }
+  if (down && !lampWas) { myLamp = !myLamp; buzz(0.3, 40); }
   lampWas = down;
   const on = myLamp && ri >= 0;
   lamp.intensity = on ? 45 : 0;
@@ -4315,7 +3472,7 @@ function updateLamp() {
   remotes.forEach(r => {
     const h = r.hands.find(x => x.side === 'D'), lit = !!(r.tgt && r.tgt.lp) && !!h && r.av.root.visible !== false;
     if (!lit) { if (r.beam) r.beam.visible = false; return; }
-    const b = beamFor(r); b.visible = !gueuleBlind();    // (la Gueule aveugle ne voit pas les lampes de loin)
+    const b = beamFor(r); b.visible = true;
     const d = LAMP_DIR.clone().applyQuaternion(h.gripQ);
     b.position.copy(h.ball); b.lookAt(h.ball.clone().add(d));
   });
@@ -4334,7 +3491,6 @@ function updateEaten() {
     const carried = carriedBy && carriedBy.from === id;
     if ((carried && mouth.distanceTo(me) < 0.5 * s) || (r._sp > EAT_SPEED && (mouth.distanceTo(me) < 0.7 * s || r.head.distanceTo(me) < 0.7 * s))) {
       net.send({ t: 'eaten', v: net.myId });
-      if (net.isHost) eatenIds.add(net.myId);
       bloodBurst(me, 140); ripSound(me);
       carriedBy = null;
       loseMyHead();
@@ -4375,6 +3531,209 @@ function updateStruggle(dt) {
   }
 }
 
+// ---------- MODE BOSS (un 5e mode de Be the monster) ----------
+// Un joueur au hasard est le BOSS : le gros monstre, 3 fois plus grand, avec 100 PV (c'est l'hôte qui les compte).
+// Les gorilles ont une classe (Y pour changer, au Camp ou pendant que le boss dort) :
+//   FIGHTER : ses coups de poing font 3 PV ; SHERIF : un pistolet (bouton arrière droit), balles infinies, 1 tir toutes les 2 s, 2 PV ;
+//   HEALER : toutes les 20 s, chaque healer en vie ramène un gorille mort dans la manche.
+// Le boss tue les gorilles comme d'habitude ; s'il tombe à 0 PV, les gorilles gagnent.
+const BOSS_HP = 100, PUNCH_DMG = 3, SHOT_DMG = 2, SHOT_CD = 2000, HEAL_EVERY = 20000;
+const CLASSES = ['fighter', 'healer', 'sherif'];
+const CLASS_NAME = { fighter: 'FIGHTER', healer: 'HEALER', sherif: 'SHERIF' };
+const CLASS_TIP = { fighter: 'TES COUPS DE POING FONT 3 PV', healer: 'TU RAMENES UN MORT TOUTES LES 20 S', sherif: 'PISTOLET : BOUTON ARRIERE DROIT (2 PV)' };
+ME.cls = (() => { try { const c = localStorage.getItem('bpvr-class'); return CLASSES.includes(c) ? c : 'fighter'; } catch (e) { return 'fighter'; } })();
+TAG.bhp = BOSS_HP; TAG.healAt = 0;
+function bossSize() { return BIG_SIZE * 3; }
+function bossRound() { try { return TAG.mode === 'monster' && TAG.variant === 'boss' && TAG.phase === 'play'; } catch (e) { return false; } }
+function bossId() { try { return bossRound() ? [...TAG.it][0] || null : null; } catch (e) { return null; } }
+function iAmBoss() { try { return !!net.myId && bossId() === net.myId; } catch (e) { return false; } }
+function isBossAv(av) { try { const id = bossId(); if (!id) return false; return id === net.myId ? av === avatar : remotes.get(id)?.av === av; } catch (e) { return false; } }
+// le boss arrive dans la map à un endroit assez grand pour lui
+function bossSpot(map, ax, az) {
+  let first = null;
+  for (let k = 0; k < 40; k++) {
+    const s = randomSpot(map, ax, az, 9);
+    if ([3.5, 5, 6.5].every(y => !phys.deepest(new THREE.Vector3(s[0], y, s[2]), 1.0))) return s;
+    first = first || s;
+  }
+  return first;
+}
+// (hôte) un coup sur le boss : on décide nous-mêmes combien il fait, et pas trop souvent
+const bossLast = new Map();
+function hostBossDmg(id, kind, now = performance.now()) {
+  if (!bossRound() || now < TAG.graceUntil || TAG.it.has(id) || TAG.dead.has(id) || !inRound(id) || !roomIds().includes(id)) return;
+  const k = id + kind, gap = kind === 'shot' ? SHOT_CD - 300 : 250;
+  if (now - (bossLast.get(k) || 0) < gap) return;
+  bossLast.set(k, now);
+  TAG.bhp = Math.max(0, TAG.bhp - (kind === 'shot' ? SHOT_DMG : PUNCH_DMG));
+  if (TAG.bhp <= 0) {                                   // le boss est vaincu : les gorilles en vie gagnent
+    roomIds().filter(x => inRound(x) && !TAG.it.has(x) && !TAG.dead.has(x)).forEach(x => { const s = statOf(x); s.wins++; s.best = Math.max(s.best, now - TAG.roundStart); });
+    TAG.phase = 'end'; TAG.win = 'surv'; TAG.endUntil = now + TAG_END;
+  }
+  sendTagState(now);
+}
+// (hôte) les healers : toutes les 20 s, chacun ramène un mort
+function hostHealTick(now) {
+  if (!net.isHost || !bossRound() || now < TAG.graceUntil) { TAG.healAt = 0; return; }
+  if (!TAG.healAt) { TAG.healAt = now + HEAL_EVERY; return; }
+  if (now < TAG.healAt) return;
+  TAG.healAt = now + HEAL_EVERY;
+  const clsOf = id => id === net.myId ? ME.cls : remotes.get(id)?.tgt?.cl;
+  const healers = roomIds().filter(id => inRound(id) && !TAG.it.has(id) && !TAG.dead.has(id) && clsOf(id) === 'healer').length;
+  const dead = [...TAG.dead].filter(id => roomIds().includes(id));
+  if (!healers || !dead.length) return;
+  dead.sort(() => Math.random() - 0.5).slice(0, healers).forEach(id => TAG.dead.delete(id));
+  sendTagState(now);
+}
+function bossDamage(kind) { if (net.isHost) hostBossDmg(net.myId, kind); else net.send({ t: 'bdmg', k: kind }); }
+// ce qu'on peut toucher sur le boss (tête, corps)
+function bossPoints(r) {
+  const s = r.av.size || 1, c = r.av.crawlerOn && r.av.crawler, pts = [r.head];
+  if (c) ['Head', 'Chest', 'Spine', 'Hips'].forEach(n => { if (c.bones[n]) pts.push(c.bones[n].getWorldPosition(new THREE.Vector3())); });
+  return { pts, rad: 0.3 * s };
+}
+// changer de classe (Y)
+const canPickClass = () => TAG.mode === 'monster' && net.online() && (TAG.phase === 'lobby' || (bossRound() && !iAmMonster() && inRound() && performance.now() < TAG.graceUntil));
+function cycleClass() {
+  ME.cls = CLASSES[(CLASSES.indexOf(ME.cls) + 1) % CLASSES.length];
+  try { localStorage.setItem('bpvr-class', ME.cls); } catch (e) { /* rien */ }
+  toast('CLASSE ' + CLASS_NAME[ME.cls] + ' : ' + CLASS_TIP[ME.cls], '#ff922b', 2500); buzz(0.6, 100);
+}
+// FIGHTER : un coup de poing rapide sur le boss
+const punchPrev = [null, null], punchTouch = [false, false], punchAt = [0, 0];
+function updatePunch(now, dt) {
+  const id = bossId(), r = id && id !== net.myId ? remotes.get(id) : null;
+  const can = !!r && ME.cls === 'fighter' && !deadUntil && inRound() && !TAG.dead.has(net.myId) && now > TAG.graceUntil;
+  for (let i = 0; i < 2; i++) {
+    const p = handMeshes[i].position;
+    const speed = punchPrev[i] && dt > 0 ? p.distanceTo(punchPrev[i]) / dt : 0;
+    punchPrev[i] = p.clone();
+    if (!can) { punchTouch[i] = false; continue; }
+    const { pts, rad } = bossPoints(r);
+    const touch = pts.some(q => q.distanceTo(p) < rad);
+    if (touch && !punchTouch[i] && speed > 1.2 && now - punchAt[i] > 250) {
+      punchAt[i] = now; bossDamage('punch'); squishSound(p); bloodBurst(p.clone(), 10);
+      try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.9, 70); } catch (e) { }
+    }
+    punchTouch[i] = touch;
+  }
+}
+// SHERIF : le pistolet dans la main droite
+const gun = new THREE.Group();
+{
+  const metal = new THREE.MeshStandardMaterial({ color: 0x3a3a3a, metalness: 0.6, roughness: 0.4 }), wood = new THREE.MeshStandardMaterial({ color: 0x6b4226 });
+  const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 0.16), metal); barrel.position.set(0, 0.03, -0.09); gun.add(barrel);
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.045, 8), metal); drum.rotation.x = Math.PI / 2; drum.position.set(0, 0.03, -0.005); gun.add(drum);
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.085, 0.036), wood); handle.position.set(0, -0.015, 0.03); handle.rotation.x = -0.35; gun.add(handle);
+  gun.userData.barrel = barrel;
+}
+gun.visible = false;
+let shotReadyAt = 0, gunWas = false;
+function updateGun(now) {
+  const ri = [0, 1].find(i => handedness[i] === 'right');
+  const show = ri !== undefined && bossRound() && ME.cls === 'sherif' && !iAmMonster() && inRound() && !TAG.dead.has(net.myId) && !deadUntil;
+  gun.visible = !!show;
+  if (!show) { gunWas = false; return; }
+  if (gun.parent !== grips[ri]) grips[ri].add(gun);
+  gun.userData.barrel.material.color.set(now < shotReadyAt ? 0x7a2020 : 0x3a3a3a);   // canon rouge = il recharge
+  const down = !!inputSources[ri]?.gamepad?.buttons?.[1]?.pressed;
+  if (down && !gunWas && now >= shotReadyAt) { shotReadyAt = now + SHOT_CD; fireShot(ri, now); }
+  gunWas = down;
+}
+function fireShot(ri, now) {
+  gun.updateWorldMatrix(true, false);
+  const a = gun.localToWorld(new THREE.Vector3(0, 0.03, -0.18));
+  const dir = new THREE.Vector3(0, 0, -1).transformDirection(gun.matrixWorld);
+  let tHit = 60, hit = false;
+  const id = bossId(), r = id && id !== net.myId ? remotes.get(id) : null;
+  if (r && now > TAG.graceUntil) {
+    const { pts, rad } = bossPoints(r);
+    pts.forEach(c => {
+      const oc = c.clone().sub(a), tc = oc.dot(dir); if (tc < 0) return;
+      const d2 = oc.lengthSq() - tc * tc; if (d2 > rad * rad) return;
+      const tt = Math.max(0, tc - Math.sqrt(rad * rad - d2)); if (tt < tHit) { tHit = tt; hit = true; }
+    });
+  }
+  for (let s = 0.3; s < tHit; s += 0.3) if (phys.deepest(a.clone().addScaledVector(dir, s), 0.03)) { tHit = s; hit = false; break; }   // un mur arrête la balle
+  const b = a.clone().addScaledVector(dir, tHit);
+  const m = { t: 'shot', a: a.toArray().map(x => +x.toFixed(3)), b: b.toArray().map(x => +x.toFixed(3)) };
+  showShot(m); net.send(m);
+  if (hit) { bossDamage('shot'); bloodBurst(b, 14); }
+  try { inputSources[ri]?.gamepad?.hapticActuators?.[0]?.pulse(1, 90); } catch (e) { }
+}
+// la trace de la balle (chez tout le monde) et le « pan »
+const shots = [];
+function showShot(m) {
+  const ok = v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+  if (!ok(m.a) || !ok(m.b)) return;
+  const a = new THREE.Vector3(...m.a), b = new THREE.Vector3(...m.b);
+  if (a.distanceTo(b) > 80) return;
+  const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true }));
+  l.frustumCulled = false; scene.add(l); shots.push({ l, t: performance.now() });
+  try {
+    const A = ac(), t = A.currentTime, src = A.createBufferSource(), fl = A.createBiquadFilter(), g = A.createGain();
+    src.buffer = getNoise(); fl.type = 'lowpass'; fl.frequency.value = 2400;
+    g.gain.setValueAtTime(0.7 / (1 + a.distanceTo(myHead()) / 6), t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    src.connect(fl).connect(g).connect(A.destination); src.start(t); src.stop(t + 0.2);
+  } catch (e) { /* pas de son */ }
+}
+function updateShots(now) {
+  for (let k = shots.length - 1; k >= 0; k--) {
+    const s = shots[k], age = now - s.t;
+    s.l.material.opacity = Math.max(0, 1 - age / 180);
+    if (age > 180) { scene.remove(s.l); s.l.geometry.dispose(); s.l.material.dispose(); shots.splice(k, 1); }
+  }
+}
+// la barre de vie du boss : au-dessus de sa tête pour les gorilles, devant les yeux pour le boss
+const hpCanvas = document.createElement('canvas'); hpCanvas.width = 256; hpCanvas.height = 40;
+const hpTex = new THREE.CanvasTexture(hpCanvas); hpTex.colorSpace = THREE.SRGBColorSpace;
+const hpWorld = new THREE.Sprite(new THREE.SpriteMaterial({ map: hpTex, depthTest: false, transparent: true }));
+hpWorld.renderOrder = 998; hpWorld.visible = false; scene.add(hpWorld);
+const hpSelf = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.0375), new THREE.MeshBasicMaterial({ map: hpTex, depthTest: false, transparent: true }));
+hpSelf.position.set(0, -0.2, -0.6); hpSelf.renderOrder = 998; hpSelf.visible = false; camera.add(hpSelf);
+let hpDrawn = -1;
+function drawBossBar() {
+  const hp = Math.max(0, Math.round(TAG.bhp));
+  if (hp === hpDrawn) return;
+  hpDrawn = hp;
+  const g = hpCanvas.getContext('2d');
+  g.clearRect(0, 0, 256, 40); g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, 0, 256, 40);
+  g.fillStyle = '#e03131'; g.fillRect(4, 4, 248 * hp / BOSS_HP, 32);
+  g.fillStyle = '#fff'; g.font = `14px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('BOSS ' + hp + ' PV', 128, 21);
+  hpTex.needsUpdate = true;
+}
+// (tout le monde) après chaque état de l'arbitre : un healer m'a ramené ?
+let bossSeenDead = false;
+function bossOnState() {
+  const dead = TAG.dead.has(net.myId);
+  if (bossRound() && bossSeenDead && !dead && inRound() && !iAmMonster()) {
+    deadUntil = 0; blackout.visible = false; blackout.userData.respawned = false;
+    if (ME.look !== 'base') applyMyLook('base');
+    const [ax, , az] = MAP_ARRIVAL[TAG.map];
+    teleportTo([ax + (Math.random() * 2 - 1) * 2, 0, az + (Math.random() * 2 - 1)]);
+    toast('UN HEALER T\'A SOIGNE ! RETOURNE TAPER LE BOSS', '#69db7c', 3000); buzz(0.8, 200);
+  }
+  bossSeenDead = dead;
+  drawBossBar();
+}
+function updateBoss(dt) {
+  const now = performance.now();
+  // la bonne taille : le boss est 3 fois plus grand que le gros monstre
+  remotes.forEach(r => {
+    if (r.av.look !== 'big') return;
+    const want = isBossAv(r.av) ? bossSize() : monsterSize(r.av.skin);
+    if (Math.abs((r.av.size || 1) - want) > 1e-3) setLook(r.av, 'big', String(r.color || '#ffffff'));
+  });
+  if (ME.look === 'big' && !iAmShifter()) { const want = iAmBoss() ? bossSize() : monsterSize(WINS.skin); if (Math.abs(playerSize - want) > 1e-3) applyMyLook('big'); }
+  hostHealTick(now);
+  updatePunch(now, dt); updateGun(now); updateShots(now);
+  const id = bossId(), r = id && id !== net.myId ? remotes.get(id) : null;
+  hpWorld.visible = !!r;
+  if (r) { hpWorld.position.copy(r.head); hpWorld.position.y += 0.45 * (r.av.size || 1); hpWorld.scale.set(1.6, 0.25, 1); }
+  hpSelf.visible = iAmBoss();
+  if (hpWorld.visible || hpSelf.visible) drawBossBar();
+}
+
 function updateTag(now, dt) {
   checkAButton();
   watchShapeshifter();
@@ -4383,7 +3742,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updateScream(); updateRoles(now, dt); updatePunch(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
+  updateShiftSize(); updatePing(); updateLamp(); updateDecor(dt); updateEaten(); updateBoss(dt);
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -4612,6 +3971,10 @@ const ART = {
     g.fillStyle = '#7a1010'; g.beginPath(); g.arc(128, 95, 38, -Math.PI / 2, Math.PI / 2); g.fill(); g.fillRect(128, 120, 50, 90);
     g.fillStyle = '#fff'; g.fillRect(104, 85, 10, 8); g.fillStyle = '#ffd43b'; g.fillRect(142, 85, 10, 8);
   },
+  boss: g => {                                         // un monstre géant avec une couronne
+    g.fillStyle = '#7a1010'; g.beginPath(); g.arc(128, 115, 58, 0, 7); g.fill(); g.fillRect(60, 145, 136, 80);
+    g.fillStyle = '#ffd43b'; g.fillRect(96, 38, 64, 16); [96, 120, 144].forEach(x => g.fillRect(x, 24, 16, 16)); g.fillRect(100, 104, 16, 10); g.fillRect(140, 104, 16, 10);
+  },
   duo: g => {                                          // deux monstres côte à côte
     [[92, 0.8], [164, 0.8]].forEach(([x, s]) => {
       g.fillStyle = '#7a1010'; g.beginPath(); g.arc(x, 100, 30 * s / 0.8, 0, 7); g.fill(); g.fillRect(x - 32, 118, 64, 90);
@@ -4651,13 +4014,13 @@ const ART = {
   },
 };
 const PAD_SUB = { one: ['un grand monstre', 'chasse les gorilles'], shape: ['cache en gorille,', 'A = se transformer'],
-  duo: ['deux monstres', '(a partir de 3 joueurs)'], horde: ['chaque mort revient', 'en monstre !'],
+  duo: ['deux monstres', '(a partir de 3 joueurs)'], horde: ['chaque mort revient', 'en monstre !'], boss: ['un boss geant 100 PV', 'fighter healer sherif'],
   foret: ['la foret, les arbres', 'et la cabane'], terrier: ['le terrier, les fentes', 'et les tunnels'],
   ruines: ['le temple, les colonnes', 'et les arches'], chantier: ['les conteneurs, la grue', "et l'echafaudage"] };
 const PAD_COLOR = { foret: '#2f9e44', terrier: '#f76707', ruines: '#e0b84a', chantier: '#1c7ed6',
-  one: '#e03131', shape: '#ae3ec9', duo: '#c2255c', horde: '#5c940d' };
+  one: '#e03131', shape: '#ae3ec9', duo: '#c2255c', horde: '#5c940d', boss: '#f08c00' };
 // 4 dalles : pendant le vote de la map, ce sont les 4 maps ; pendant le vote du mode, les 4 modes (le panneau change)
-const campPads = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz], i) => {
+const campPads = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1]].map(([sx, sz], i) => {
   const x = CX + sx * CAMP.PAD_D, z = CZ + sz * CAMP.PAD_D;
   const pad = new THREE.Mesh(new THREE.BoxGeometry(CAMP.PAD, 0.06, CAMP.PAD), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   pad.position.set(x, 0.03, z);
@@ -4673,7 +4036,7 @@ const campPads = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz], i) => {
   scene.add(sign);
   const opt = (kind, val) => ({ kind, val, title: kind === 'm' ? MAP_NAME[val] : MODE_NAME[val], color: new THREE.Color(PAD_COLOR[val]),
     tex: signTexture(kind === 'm' ? MAP_NAME[val] : MODE_NAME[val], PAD_SUB[val], PAD_COLOR[val], ART[val]) });
-  return { x, z, pad, sign, m: opt('m', MAPS[i]), v: opt('v', MODES[i]) };
+  return { x, z, pad, sign, m: i < MAPS.length ? opt('m', MAPS[i]) : null, v: opt('v', MODES[i]) };   // (la 5e dalle : seulement pour le mode)
 });
 const votingKind = () => TAG.mode === 'monster' && TAG.phase === 'lobby' ? (TAG.step === 'map' ? 'm' : 'v') : null;
 const padOpt = p => p[votingKind() || 'm'];            // hors vote : les panneaux montrent les maps
@@ -4764,7 +4127,7 @@ function drawAntreBoard() {
   else if (TAG.phase === 'play') {
     big = clock2(TAG.roundEndAt - now);
     const alive = roomIds().filter(id => inRound(id) && !TAG.it.has(id) && !TAG.dead.has(id)).length;
-    small = monsterAsleep() ? 'LE MONSTRE DORT : ' + Math.ceil((TAG.graceUntil - now) / 1000) + ' S' : 'MANCHE ' + TAG.round + ' - ' + alive + ' EN VIE';
+    small = monsterAsleep() ? 'LE MONSTRE DORT : ' + Math.ceil((TAG.graceUntil - now) / 1000) + ' S' : TAG.variant === 'boss' ? 'BOSS ' + TAG.bhp + ' PV - ' + alive + ' EN VIE' : 'MANCHE ' + TAG.round + ' - ' + alive + ' EN VIE';
   } else { big = TAG.win === 'monster' ? 'MONSTRE' : 'SURVIE'; small = TAG.win === 'monster' ? 'LE MONSTRE A GAGNE' : 'LES GORILLES ONT GAGNE'; col = '#69db7c'; }
   g.fillStyle = col; g.font = `${big.length > 5 ? 64 : 92}px ${PX}`; g.fillText(big, W / 2, 205);
   g.fillStyle = '#ccc'; g.font = `16px ${PX}`; g.fillText(small, W / 2, 295);
@@ -4772,6 +4135,7 @@ function drawAntreBoard() {
   g.font = `13px ${PX}`;
   const line = (list, names, from, y, on) => {
     g.fillStyle = on ? '#fff' : '#666';
+    g.font = list.length > 4 ? `11px ${PX}` : `13px ${PX}`;
     g.fillText(list.map((k, i) => names[k].replace(/^(LA |LE |LES |L')/, '') + ' ' + TAG.vc[from + i]).join('  '), W / 2, y);
   };
   line(MAPS, MAP_NAME, 0, 360, TAG.step === 'map');
@@ -4784,6 +4148,8 @@ function antreSigns() {
   const voting = votingKind();
   campPads.forEach(p => {
     const o = padOpt(p);
+    p.pad.visible = p.sign.visible = !!o;
+    if (!o) return;
     if (p.sign.material.map !== o.tex) { p.sign.material.map = o.tex; p.sign.material.needsUpdate = true; }
     const chosen = (o.kind === 'v' ? TAG.variant : TAG.map) === o.val;
     p.pad.material.color.copy(o.color).multiplyScalar(chosen ? 1 : voting ? 0.5 : 0.25);
@@ -4800,7 +4166,7 @@ function checkPads(now) {
   const h = myHead(), half = CAMP.PAD / 2;
   for (const p of campPads) {
     const o = p[voting];
-    if (Math.abs(h.x - p.x) < half && Math.abs(h.z - p.z) < half && padVote[voting] !== o.val) {
+    if (o && Math.abs(h.x - p.x) < half && Math.abs(h.z - p.z) < half && padVote[voting] !== o.val) {
       padVote[voting] = o.val;
       myVote(voting, o.val);
       toast('TON VOTE : ' + o.title, '#' + o.color.getHexString(), 1500);
@@ -4824,7 +4190,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 64;
+const GAME_VERSION = 59;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -4834,7 +4200,7 @@ function drawScreen() {
   g.fillText('v' + GAME_VERSION, 492, 22);     // pour voir si le casque a bien la dernière version
   g.textAlign = 'left';
   if (nameEdit !== null) {             // on tape son nom
-    g.fillStyle = '#69db7c'; g.font = `26px ${PX}`;
+    g.fillStyle = '#69db7c'; g.font = `30px ${PX}`;
     g.fillText('NOM ' + nameEdit + (nameEdit.length < NAME_MAX ? '_' : ''), 20, 62);
     g.font = `11px ${PX}`; g.fillText('OK = garder ce nom, NOM = annuler', 20, 104);
   } else {
@@ -4898,7 +4264,7 @@ function joinRoom(code, key = code) {
   TAG.mode = pickedMode;                                          // le mode choisi s'applique maintenant
   TAG.phase = 'wait'; TAG.it.clear(); TAG.round = 0; tagSeen.round = 0; tagSeen.phase = 'wait';
   TAG.stats.clear(); TAG.scores = []; TAG.win = null; TAG.dead.clear(); TAG.lastMonster = null;
-  TAG.variant = 'one'; TAG.map = 'foret'; TAG.votes.clear(); TAG.vc = Array(8).fill(0); TAG.players.clear(); padVote = { v: null, m: null };
+  TAG.variant = 'one'; TAG.map = 'foret'; TAG.votes.clear(); TAG.vc = Array(9).fill(0); TAG.players.clear(); padVote = { v: null, m: null };
   refreshTagColors();
   net.join(typed, (pickedMode === 'monster' ? 'monstre-' : '') + key);   // une salle par mode
   if (pickedMode === 'monster' && zoneOf(myHead()) !== 'antre') teleportTo(antreSpot());   // Be the monster : on arrive dans l'Antre
@@ -5125,7 +4491,7 @@ if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyL
   canShift, myVote, campPads, drawAntreBoard, goAntre, rig, MAP4, applyModeUI });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
-if (DEMO) { Object.assign(window.dbg, { punched: () => Math.max(0, punchedUntil - performance.now()), bonesOf: r => r.av.crawler && r.av.crawler.bones, TAG, net, ME, waves, waveUni, PCFG, avatarSize: () => playerSize, offer: () => offer.map(c => c.r), remotes, handMeshes, camera, scene, takeTool, shoot, pickRole, hipOf, healArms, rolePanel, corpseMeshes, setTool: i => { toolHand = i; }, tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
+if (DEMO) { Object.assign(window.dbg, { tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
   pullArm, ripArm, clearTear, makeTear, updateTear, removeTear, stretchHead, unstretchHead, get dummyTete() { return dummyTete; }, dummy, drops, splats });
   Object.defineProperty(window.dbg, 'deadUntil', { get: () => deadUntil }); Object.defineProperty(window.dbg, 'carriedBy', { get: () => carriedBy }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
@@ -5203,15 +4569,6 @@ function zoneOf(p) {
   return 'lobby';
 }
 let skyZone = 'lobby';
-function applySky(zone) {
-  if (zone === 'terrier') setSky(0x140a22, 0x3a2030);          // le Terrier : la nuit, un reste de rouge
-  else if (zone === 'foret') setSky(0x06110f, 0x16261e);       // la Forêt : nuit noire et verte
-  else if (zone === 'antre') setSky(0x05080f, 0x161d2e);       // le Camp : la nuit
-  else if (zone === 'ruines') setSky(0x0b0f1f, 0x2a2420);      // les Ruines : nuit dans le désert
-  else if (zone === 'chantier') setSky(0x07090f, 0x2b1d14);    // le Chantier : la nuit, un peu orange en bas
-  else setSky(0x3f86d6, 0xbfe0ff);
-  setDark(['terrier', 'foret', 'antre', 'ruines', 'chantier'].includes(zone));
-}
 function updatePortals(t) {
   const head = camera.position.clone().multiplyScalar(playerSize).add(phys.S.rig);
   portals.forEach(p => { p.glow.material.opacity = 0.4 + 0.2 * Math.sin(t * 3); });
@@ -5223,7 +4580,13 @@ function updatePortals(t) {
   const zone = zoneOf(head);
   if (zone !== skyZone) {
     skyZone = zone;
-    applySky(zone);
+    if (zone === 'terrier') setSky(0x140a22, 0x3a2030);          // le Terrier : la nuit, un reste de rouge
+    else if (zone === 'foret') setSky(0x06110f, 0x16261e);       // la Forêt : nuit noire et verte
+    else if (zone === 'antre') setSky(0x05080f, 0x161d2e);       // le Camp : la nuit
+    else if (zone === 'ruines') setSky(0x0b0f1f, 0x2a2420);      // les Ruines : nuit dans le désert
+    else if (zone === 'chantier') setSky(0x07090f, 0x2b1d14);    // le Chantier : la nuit, un peu orange en bas
+    else setSky(0x3f86d6, 0xbfe0ff);
+    setDark(['terrier', 'foret', 'antre', 'ruines', 'chantier'].includes(zone));
   }
   sky.position.copy(head);                             // le ciel suit la tête (il est toujours « à l'infini »)
   followSun(head);
