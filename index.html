@@ -29,7 +29,7 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG } from './physics.js?v=32';   // toute la physique (testée dans test.html)
+import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG, deepestIn } from './physics.js?v=33';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
 import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=37'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=27';          // le multijoueur
@@ -259,6 +259,110 @@ function setPortals(on) {
   if (on) solids.push(...portalSolids);
   else for (const s of portalSolids) { const i = solids.indexOf(s); if (i >= 0) solids.splice(i, 1); }
 }
+// ---------- Des maps plus vivantes : herbe et fleurs qui bougent au vent, pollen qui flotte, oiseaux dans le ciel ----------
+const decor = (() => {
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const _p = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+  const free = (x, y, z) => !deepestIn(solids, _p.set(x, y + 0.15, z), 0.1);
+  const spots = [];
+  const clump = (x, y, z, n, r) => { for (let k = 0; k < n; k++) { const a = rnd(0, 6.283), d = rnd(0, r), px = x + Math.cos(a) * d, pz = z + Math.sin(a) * d; if (free(px, y, pz)) spots.push([px, y, pz]); } };
+  // sur les blocs verts (herbe, mousse)
+  for (const [cx, cy, cz, sx, sy, sz, color] of LEVEL) {
+    const col = new THREE.Color().setHex(new THREE.Color(color).getHex(), THREE.LinearSRGBColorSpace), hsl = {};
+    col.getHSL(hsl, THREE.LinearSRGBColorSpace);
+    const h = hsl.h * 360;
+    if (hsl.s < 0.15 || h < 70 || h > 170 || sx * sz < 0.5) continue;
+    const top = cy + sy / 2, n = Math.min(14, Math.ceil(sx * sz / 6));
+    for (let k = 0; k < n; k++) clump(cx + rnd(-0.45, 0.45) * sx, top, cz + rnd(-0.45, 0.45) * sz, 6, Math.min(0.8, sx / 3, sz / 3));
+  }
+  // sur le grand sol autour du lobby (pas dedans)
+  for (let k = 0; k < 900; k++) {
+    const a = rnd(0, 6.283), r = 11 + Math.sqrt(Math.random()) * 50, x = Math.cos(a) * r - 2, z = Math.sin(a) * r + 1.5;
+    if (x > -13 && x < 9 && z > -7 && z < 10) continue;
+    clump(x, 0, z, 10, 1.1);
+  }
+  const N = Math.min(spots.length, 10000);
+  // une touffe = 5 brins (triangles), foncés en bas, clairs en haut
+  const P = [], C = [];
+  for (let b = 0; b < 5; b++) {
+    const a = b / 5 * 6.283 + rnd(-0.3, 0.3), lean = rnd(0.03, 0.08), h = rnd(0.16, 0.28), w = 0.022;
+    const dx = Math.cos(a), dz = Math.sin(a), px = -dz * w, pz = dx * w;
+    P.push(-px, 0, -pz, px, 0, pz, dx * lean, h, dz * lean);
+    C.push(0.16, 0.32, 0.1, 0.16, 0.32, 0.1, 0.55, 0.85, 0.35);
+  }
+  const gg = new THREE.BufferGeometry();
+  gg.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  gg.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  gg.computeVertexNormals();
+  const wind = { value: 0 };
+  const sway = sh => {
+    sh.uniforms.uWind = wind;
+    sh.vertexShader = 'uniform float uWind;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n  float sw = sin(uWind * 1.8 + instanceMatrix[3].x * 0.6 + instanceMatrix[3].z * 0.45) * position.y * 0.45;\n  transformed.x += sw; transformed.z += sw * 0.4;');
+  };
+  const gm = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  gm.onBeforeCompile = sway;
+  const grass = new THREE.InstancedMesh(gg, gm, N);
+  const fm = new THREE.MeshLambertMaterial({ emissive: 0x222222 });
+  fm.onBeforeCompile = sway;
+  const fg = new THREE.IcosahedronGeometry(0.03, 0).translate(0, 0.24, 0);
+  const NF = Math.floor(N / 4);
+  const flowers = new THREE.InstancedMesh(fg, fm, Math.max(1, NF));
+  const FC = ['#ffffff', '#ffd43b', '#ff8fab', '#b197fc', '#74c0fc', '#ff922b'].map(c => new THREE.Color(c));
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s3 = new THREE.Vector3(), tint = new THREE.Color();
+  for (let i = 0; i < N; i++) {
+    const [x, y, z] = spots[(i * 7919) % spots.length];
+    q.setFromAxisAngle(_up, rnd(0, 6.283)); const k = rnd(0.7, 1.4);
+    m4.compose(_p.set(x, y, z), q, s3.set(k, k, k));
+    grass.setMatrixAt(i, m4);
+    grass.setColorAt(i, tint.setHSL(rnd(0.22, 0.32), rnd(0.5, 0.8), rnd(0.45, 0.6)).multiplyScalar(1.6));
+    if (i < NF) { m4.compose(_p.set(x + rnd(-0.06, 0.06), y, z + rnd(-0.06, 0.06)), q, s3.set(1, rnd(0.8, 1.3), 1)); flowers.setMatrixAt(i, m4); flowers.setColorAt(i, FC[i % FC.length]); }
+  }
+  grass.frustumCulled = flowers.frustumCulled = false;
+  grass.receiveShadow = true;
+  scene.add(grass, flowers);
+  // pollen (le jour) / lucioles (la nuit) autour du joueur
+  const NP = 140, R = 12, pp = new Float32Array(NP * 3), pv = [];
+  for (let i = 0; i < NP; i++) { pp.set([rnd(-R, R), rnd(0, 6), rnd(-R, R)], i * 3); pv.push(new THREE.Vector3(rnd(-0.15, 0.15), rnd(-0.05, 0.08), rnd(-0.15, 0.15))); }
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pp, 3));
+  const pollen = new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xfff3b0, size: 0.045, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false }));
+  pollen.frustumCulled = false;
+  scene.add(pollen);
+  // des oiseaux qui tournent haut dans le ciel
+  const birdMat = new THREE.MeshBasicMaterial({ color: 0x2b2b33, side: THREE.DoubleSide });
+  const wingG = new THREE.BufferGeometry(); wingG.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, -0.25, 0, 0, 0.25, 0.9, 0, 0], 3));
+  const birds = [];
+  for (let i = 0; i < 8; i++) {
+    const b = new THREE.Group(), L = new THREE.Mesh(wingG, birdMat), Rw = new THREE.Mesh(wingG, birdMat);
+    Rw.scale.x = -1; b.add(L, Rw); scene.add(b);
+    birds.push({ b, L, Rw, r: rnd(15, 45), h: rnd(22, 38), a: rnd(0, 6.283), w: rnd(0.08, 0.18) * (Math.random() < 0.5 ? -1 : 1), f: rnd(6, 9), cx: rnd(-20, 20), cz: rnd(-20, 20) });
+  }
+  const cam = new THREE.Vector3();
+  return {
+    update(dt, t) {
+      wind.value = t;
+      camera.getWorldPosition(cam);
+      for (let i = 0; i < NP; i++) {
+        const v = pv[i]; v.x += rnd(-0.05, 0.05) * dt; v.z += rnd(-0.05, 0.05) * dt; v.y += rnd(-0.04, 0.04) * dt; v.clampLength(0, 0.25);
+        let x = pp[i * 3] + v.x * dt, y = pp[i * 3 + 1] + v.y * dt, z = pp[i * 3 + 2] + v.z * dt;
+        // il reste toujours autour du joueur (ce qui sort d'un côté revient de l'autre)
+        if (x - cam.x > R) x -= 2 * R; else if (x - cam.x < -R) x += 2 * R;
+        if (z - cam.z > R) z -= 2 * R; else if (z - cam.z < -R) z += 2 * R;
+        if (y - cam.y > 5) y -= 8; else if (y - cam.y < -3) y += 8;
+        pp[i * 3] = x; pp[i * 3 + 1] = y; pp[i * 3 + 2] = z;
+      }
+      pg.attributes.position.needsUpdate = true;
+      for (const o of birds) {
+        o.a += o.w * dt;
+        o.b.position.set(o.cx + Math.cos(o.a) * o.r, o.h + Math.sin(t * 0.5 + o.r) * 1.5, o.cz + Math.sin(o.a) * o.r);
+        o.b.rotation.y = -o.a + (o.w > 0 ? 0 : Math.PI);
+        const fl = Math.sin(t * o.f + o.r) * 0.6;
+        o.L.rotation.z = fl; o.Rw.rotation.z = -fl;
+      }
+    },
+  };
+})();
+function updateDecor(dt) { decor.update(Math.min(dt || 0, 0.1), performance.now() / 1000); }
 // le clavier : un bloc invisible (le modèle 3D est chargé plus bas) pour que les mains se posent dessus
 solids.push(solidOf([KEYBOARD.x, KEYPAD.top + KEYBOARD.h / 2, KEYBOARD.z, KEYBOARD.w, KEYBOARD.h, KEYBOARD.d], THREE.Vector3));
 const PCFG = { ...CFG };                 // réglages du joueur (le mode grand agrandit le corps)
@@ -380,10 +484,11 @@ function lavaTexture() {
 const IT_COLOR = '#ff7b00';    // la couleur du « chat » (mode tag)
 // l'apparence : 'base' (ta couleur, taille normale) ou 'big' (grand et rouge)
 const BIG_SIZE = 1.6;
+const SHIFT_SIZE = 1.15;               // le shapeshifter déguisé en singe : un peu plus grand que la normale
 function setLook(av, look, color) {
   const big = look === 'big';
   av.look = look;
-  av.size = big ? BIG_SIZE : 1;
+  av.size = big ? BIG_SIZE : look === 'disg' ? SHIFT_SIZE : 1;
   av.root.scale.setScalar(AVATAR_SCALE * av.size);
   av.balls.forEach(b => b.scale.setScalar(1));                 // les mains-boules grandissent avec le gorille (comme la physique)
   // le pelage prend la couleur du joueur ; le visage, le ventre et les mains (peau claire) ne changent pas
@@ -646,6 +751,7 @@ function makeGorilla(root, { hideHead = false, color = null } = {}) {
   };
   const av = { root, bones, rest, arm: { G: arm('G'), D: arm('D') }, size: 1, look: 'base', balls: [] };
   av.skinState = skinState(root);
+  skinHead(bones);                     // le cou s'étire (plus de coupure entre la tête et le corps)
   // la boule d'épaule fait partie du torse : quand le bras part, elle reste (avec la plaie)
   root.updateMatrixWorld(true);
   ['G', 'D'].forEach(s => {
@@ -828,6 +934,46 @@ function refreshSkins(st, cut) {
   }));
 }
 
+// ---------- La tête aussi est une peau : le cou s'étire au lieu de se couper ----------
+// le bas de la tête suit le torse, le haut suit la tête (la maille reste un enfant de l'os Tete : la cacher la cache toujours)
+const RIGID_GEO = new WeakMap();
+function skinHead(bones) {
+  const T = bones.Tete, B = bones.Torse;
+  if (!T || !B) return;
+  T.updateWorldMatrix(true, true);
+  const list = T.children.filter(o => o.isMesh && !o.isSkinnedMesh && o.geometry?.attributes.position);
+  for (const m of list) {
+    const g = m.geometry.clone(), pos = g.attributes.position, n = pos.count;
+    const toT = T.matrixWorld.clone().invert().multiply(m.matrixWorld), v = new THREE.Vector3();
+    const ys = new Float32Array(n); let y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(toT); ys[i] = v.y; y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y); }
+    const band = 0.22 * (y1 - y0), idx = new Uint16Array(n * 4), w = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      const k = THREE.MathUtils.smoothstep(ys[i], y0, y0 + band);   // 0 en bas (torse) → 1 (tête)
+      idx[i * 4] = 0; idx[i * 4 + 1] = 1; w[i * 4] = k; w[i * 4 + 1] = 1 - k;
+    }
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(idx, 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(w, 4));
+    RIGID_GEO.set(g, m.geometry);
+    const sm = new THREE.SkinnedMesh(g, m.material);
+    sm.name = m.name; sm.position.copy(m.position); sm.quaternion.copy(m.quaternion); sm.scale.copy(m.scale);
+    sm.castShadow = m.castShadow; sm.receiveShadow = m.receiveShadow; sm.visible = m.visible; sm.frustumCulled = false;
+    T.add(sm); T.remove(m);
+    sm.updateMatrixWorld(true);
+    sm.bind(new THREE.Skeleton([T, B]), sm.matrixWorld);
+  }
+}
+// une copie de tête (tête arrachée) : redevient une maille normale
+function rigidify(obj) {
+  const list = [];
+  obj.traverse(o => { if (o.isSkinnedMesh && RIGID_GEO.has(o.geometry)) list.push(o); });
+  list.forEach(o => {
+    const m = new THREE.Mesh(RIGID_GEO.get(o.geometry), o.material);
+    m.name = o.name; m.position.copy(o.position); m.quaternion.copy(o.quaternion); m.scale.copy(o.scale);
+    m.castShadow = o.castShadow; m.frustumCulled = false; m.visible = o.visible;
+    o.parent.add(m); o.parent.remove(o);
+  });
+}
 // ---------- Couper un gorille en deux (le monstre) ----------
 // Une main tient le corps, l'autre attrape le ventre, et on écarte les mains : le haut et le bas partent chacun de leur côté.
 const PULL_SPLIT = 0.5;                // m d'écart en plus entre les deux mains
@@ -1024,7 +1170,8 @@ function updateAvatar() {
 let playerSize = 1;
 function applyMyLook(look) {
   ME.look = look;
-  playerSize = look === 'big' ? BIG_SIZE : 1;
+  const disg = look !== 'big' && iAmShifter();
+  playerSize = look === 'big' ? BIG_SIZE : disg ? SHIFT_SIZE : 1;
   rig.scale.setScalar(playerSize);                              // tout mon espace (tête, mains) grandit
   PCFG.HEAD_RADIUS = CFG.HEAD_RADIUS * playerSize;
   PCFG.BODY_RADIUS = CFG.BODY_RADIUS * playerSize;
@@ -1042,7 +1189,7 @@ function applyMyLook(look) {
   PCFG.UNSTICK_DIST = CFG.UNSTICK_DIST * playerSize;
   PCFG.LAUNCH_MIN = CFG.LAUNCH_MIN * playerSize;
   handMeshes.forEach(m => m.scale.setScalar(playerSize));
-  if (avatar) setLook(avatar, look, ME.color);
+  if (avatar) setLook(avatar, disg ? 'disg' : look, ME.color);
 }
 
 // ---------- Le mannequin : un gorille debout dans le lobby, qu'on attrape avec la gâchette ----------
@@ -1080,6 +1227,7 @@ function buildDummy(root) {
   if (!bones.BrasHaut_G) return;
   attachArmSkins(root, bones);
   dummySkin = skinState(root);
+  skinHead(bones);
   root.updateMatrixWorld(true);        // en T-pose, à l'origine, sans rotation
   const R = HAND_RADIUS / AVATAR_SCALE;
   ['G', 'D'].forEach(s => {
@@ -1214,21 +1362,20 @@ function stepSound(i) {
   try {
     audioCtx = audioCtx || new AudioContext();
     if (audioCtx.state === 'suspended') audioCtx.resume();
-    if (!stepBuf) {                    // une paume qui tape le sol : « boum » grave + petite claque douce (4 variantes)
-      const sr = audioCtx.sampleRate, n = Math.floor(sr * 0.16);
-      stepBuf = [0, 1, 2, 3].map(v => {
+    if (!stepBuf) {                    // une tape de paume : « pat » mat et court (bruit filtré, comme de la peau) + petit coup sourd (6 variantes)
+      const sr = audioCtx.sampleRate, n = Math.floor(sr * 0.12);
+      stepBuf = [0, 1, 2, 3, 4, 5].map(v => {
         const b = audioCtx.createBuffer(1, n, sr), d = b.getChannelData(0);
-        const f0 = 95 + v * 12;          // chaque variante un peu plus aiguë
-        let lp = 0, hp = 0, prev = 0, ph = 0;
+        const q = 2 * Math.PI * (650 + v * 110) / sr, rr = 0.93;
+        let y1 = 0, y2 = 0, ph = 0, mx = 0;
         for (let k = 0; k < n; k++) {
-          const t = k / sr;
-          ph += 2 * Math.PI * (f0 * (0.55 + 0.45 * Math.exp(-t * 40))) / sr;   // le « boum » descend vite
-          const body = Math.sin(ph) * Math.exp(-t * 28);
-          const w = Math.random() * 2 - 1;
-          lp += 0.35 * (w - lp); hp = lp - prev; prev = lp;                     // bruit « médium » pour la claque
-          const slap = hp * Math.exp(-t * 90) * (t < 0.002 ? t / 0.002 : 1);
-          d[k] = 0.75 * body + 0.9 * slap;
+          const t = k / sr, w = (Math.random() * 2 - 1) * Math.exp(-t * 160);
+          const y = w + 2 * rr * Math.cos(q) * y1 - rr * rr * y2; y2 = y1; y1 = y;
+          ph += 2 * Math.PI * (68 + v * 6) / sr;
+          d[k] = 0.25 * y + 1.2 * Math.sin(ph) * Math.exp(-t * 45) * Math.min(1, t / 0.003);
+          mx = Math.max(mx, Math.abs(d[k]));
         }
+        for (let k = 0; k < n; k++) d[k] *= 0.9 / mx;
         return b;
       });
     }
@@ -1943,6 +2090,7 @@ function popHead(tete, id) {
   const { c, r } = headInfo(tete);
   const clone = tete.clone(true);
   clone.traverse(o => { if (o.isMesh) { o.visible = true; o.frustumCulled = false; } });
+  rigidify(clone);                     // la tête qui vole n'a plus de cou qui s'étire
   clone.visible = true;
   tete.matrixWorld.decompose(clone.position, clone.quaternion, clone.scale);
   const root = new THREE.Group();
@@ -2266,11 +2414,11 @@ function nameTag(name, color) {
   const c = document.createElement('canvas');
   c.width = 256; c.height = 64;
   const g = c.getContext('2d');
-  g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, 256, 64);
+  g.shadowColor = 'rgba(0,0,0,0.9)'; g.shadowBlur = 4;            // plus de fond noir : juste une ombre sous les lettres
   g.fillStyle = color; g.fillRect(0, 56, 256, 8);
   g.fillStyle = '#fff'; g.font = `18px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(String(name).slice(0, 14), 128, 30);
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0.85, depthWrite: false }));   // caché par les murs
   s.scale.set(0.5, 0.125, 1);
   s.renderOrder = 10;
   return s;
@@ -2295,7 +2443,7 @@ function addRemote(id, m) {
 }
 function dropRemote(id) {
   const r = remotes.get(id);
-  if (r) { scene.remove(r.av.root); if (r.av.crawler) scene.remove(r.av.crawler.root); scene.remove(r.tag); remotes.delete(id); }
+  if (r) { scene.remove(r.av.root); if (r.av.crawler) scene.remove(r.av.crawler.root); scene.remove(r.tag); if (r.beam) scene.remove(r.beam); remotes.delete(id); }
   // ce qu'il tenait retombe
   remoteHolder.forEach((who, thingId) => {
     if (who !== id) return;
@@ -2332,7 +2480,7 @@ function onNet(m) {
     if (!Array.isArray(m.h) || !Array.isArray(m.hands) || m.hands.length !== 2) return;
     r.t = performance.now();
     r.tgt = m;
-    const lk = m.lk === 'big' ? 'big' : 'base';
+    const lk = m.lk === 'big' || m.lk === 'disg' ? m.lk : 'base';
     if (r.av.look !== lk) setLook(r.av, lk, String(r.color || '#ffffff'));
     r.pull = m.pull && /^[GD]$/.test(m.pull.s) && Array.isArray(m.pull.t) ? m.pull : null;
     // il me porte ?
@@ -2443,7 +2591,7 @@ setInterval(() => {
   if (!net.online()) return;
   const msg = {
     t: 's', n: ME.name, c: ME.color,
-    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : 'base',
+    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : playerSize === SHIFT_SIZE ? 'disg' : 'base', lp: myLamp ? 1 : 0,
     v: r3(sentVel()),              // ma vitesse : les autres devinent où je suis entre deux messages
     hands: myHands().map(h => ({ s: h.side, p: r3(h.ball), q: r3(h.gripQ), f: h.f })),
     hold: [], pull: null,
@@ -3140,7 +3288,84 @@ function updateVoice() {
 
 // ---------- Se débattre : le monstre m'a attrapé ----------
 // Je tape le monstre 5 fois en 4 s (mes mains qui le frappent vite) : il me lâche et il est sonné 0,25 s.
-const STRUGGLE_HITS = 5, STRUGGLE_TIME = 4000, STUN_MS = 250;
+// ---------- Le shapeshifter déguisé en singe est un peu plus grand ----------
+function iAmShifter() { try { return TAG.mode === 'monster' && TAG.variant === 'shape' && TAG.phase === 'play' && iAmMonster() && !deadUntil; } catch (e) { return false; } }
+function updateShiftSize() { if (ME.look !== 'big' && (playerSize === SHIFT_SIZE) !== iAmShifter()) applyMyLook(ME.look); }
+
+// ---------- Le ping du monstre : toutes les 45 s, il voit (à travers les murs) où sont les gorilles encore en vie ----------
+const PING_EVERY = 45000, PING_SHOW = 4000;
+let pingAt = 0, pingUntil = 0;
+const pingMat = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.strokeStyle = '#ff2b2b'; g.lineWidth = 10; g.beginPath(); g.arc(64, 64, 48, 0, 6.3); g.stroke();
+  g.fillStyle = '#ff2b2b'; g.beginPath(); g.arc(64, 64, 16, 0, 6.3); g.fill();
+  return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, transparent: true, fog: false });
+})();
+const pingMarks = [];
+function updatePing() {
+  const now = performance.now();
+  const on = TAG.mode === 'monster' && TAG.phase === 'play' && iAmMonster() && !deadUntil;
+  if (!on) { pingAt = 0; pingUntil = 0; }
+  else if (!pingAt) pingAt = now + PING_EVERY;
+  else if (now >= pingAt) {
+    pingAt = now + PING_EVERY; pingUntil = now + PING_SHOW;
+    buzz(0.5, 120);
+    try {
+      audioCtx = audioCtx || new AudioContext();
+      const t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.setValueAtTime(1200, t); o.frequency.exponentialRampToValueAtTime(500, t + 0.5);
+      g.gain.setValueAtTime(0.2, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
+      o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.6);
+    } catch (e) { }
+  }
+  const show = [];
+  if (now < pingUntil) remotes.forEach((r, id) => { if (!TAG.it.has(id) && !TAG.dead.has(id) && r.av.root.visible) show.push(r.head); });
+  while (pingMarks.length < show.length) { const s = new THREE.Sprite(pingMat); s.renderOrder = 20; scene.add(s); pingMarks.push(s); }
+  const cam = camera.getWorldPosition(new THREE.Vector3()), k = 1 - Math.max(0, (now - (pingUntil - PING_SHOW)) / PING_SHOW);
+  pingMarks.forEach((s, i) => {
+    s.visible = i < show.length;
+    if (!s.visible) return;
+    s.position.copy(show[i]);
+    const sc = Math.max(0.4, s.position.distanceTo(cam) * 0.06) * (1 + 0.15 * Math.sin(now / 90));
+    s.scale.set(sc, sc, 1);
+    s.material.opacity = Math.min(1, k * 2);
+  });
+}
+
+// ---------- La lampe : B (manette droite) l'allume / l'éteint ; les autres voient le faisceau ----------
+let myLamp = false, lampWas = false;
+const lamp = new THREE.SpotLight(0xfff1d6, 0, 30, 0.45, 0.5, 2);
+lamp.castShadow = false;
+scene.add(lamp, lamp.target);
+const beamGeo = new THREE.ConeGeometry(0.7, 3.5, 20, 1, true).translate(0, -1.75, 0).rotateX(-Math.PI / 2);   // pointe à l'origine, vers +z
+const beamMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, opacity: 0.1, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+const LAMP_DIR = new THREE.Vector3(0, -0.3, -1).normalize();
+function beamFor(o) { if (!o.beam) { o.beam = new THREE.Mesh(beamGeo, beamMat); o.beam.frustumCulled = false; scene.add(o.beam); } return o.beam; }
+const myBeam = {};
+function updateLamp() {
+  let down = false, ri = -1;
+  [0, 1].forEach(i => { if (handedness[i] === 'right') { ri = i; if (inputSources[i]?.gamepad?.buttons?.[5]?.pressed) down = true; } });
+  if (down && !lampWas) { myLamp = !myLamp; buzz(0.3, 40); }
+  lampWas = down;
+  const on = myLamp && ri >= 0;
+  lamp.intensity = on ? 45 : 0;
+  beamFor(myBeam).visible = on;
+  if (on) {
+    const p = grips[ri].getWorldPosition(new THREE.Vector3()), q = grips[ri].getWorldQuaternion(new THREE.Quaternion());
+    const d = LAMP_DIR.clone().applyQuaternion(q);
+    lamp.position.copy(p); lamp.target.position.copy(p).addScaledVector(d, 5); lamp.target.updateMatrixWorld();
+    myBeam.beam.position.copy(p); myBeam.beam.lookAt(p.clone().add(d));
+  }
+  remotes.forEach(r => {
+    const h = r.hands.find(x => x.side === 'D'), lit = !!(r.tgt && r.tgt.lp) && !!h && r.av.root.visible !== false;
+    if (!lit) { if (r.beam) r.beam.visible = false; return; }
+    const b = beamFor(r); b.visible = true;
+    const d = LAMP_DIR.clone().applyQuaternion(h.gripQ);
+    b.position.copy(h.ball); b.lookAt(h.ball.clone().add(d));
+  });
+}
+const STRUGGLE_HITS = 3, STRUGGLE_TIME = 5000, STUN_MS = 250;     // (plus facile : 3 coups en 5 s)
 let struggleHits = [], escapedUntil = 0, stunUntil = 0;
 const strHand = [null, null], strTouch = [false, false];
 function updateStruggle(dt) {
@@ -3156,8 +3381,8 @@ function updateStruggle(dt) {
     const p = handMeshes[i].position;
     const speed = strHand[i] && dt > 0 ? p.distanceTo(strHand[i]) / dt : 0;
     strHand[i] = p.clone();
-    const touch = pts.some(q => q.distanceTo(p) < 0.45 * s);
-    if (touch && !strTouch[i] && speed > 1.2) {           // un coup !
+    const touch = pts.some(q => q.distanceTo(p) < 0.75 * s);
+    if (touch && !strTouch[i] && speed > 0.7) {           // un coup !
       struggleHits.push(now);
       try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.6, 60); } catch (e) { }
       squishSound(p);
@@ -3181,6 +3406,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
+  updateShiftSize(); updatePing(); updateLamp(); updateDecor(dt);
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -3591,7 +3817,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 48;
+const GAME_VERSION = 49;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);

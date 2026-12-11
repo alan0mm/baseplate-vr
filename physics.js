@@ -9,10 +9,10 @@ export const CFG = {
   HEAD_RADIUS: 0.13,    // la tête est une boule qui ne traverse rien
   BODY_RADIUS: 0.18,    // le torse, sous la tête
   BODY_DROP: 0.35,      // distance tête → centre du torse
-  JUMP_MULT: 1.1,       // force du lancer quand on lâche (comme GorillaLocomotion)
-  MAX_SPEED: 6.5,       // vitesse max après un lancer (m/s) (comme GorillaLocomotion)
+  JUMP_MULT: 1.25,      // force du lancer quand on lâche
+  MAX_SPEED: 8.0,       // vitesse max après un lancer (m/s)
   MAX_FALL: 25.0,       // vitesse de chute max (m/s)
-  AIR_DRAG: 0,          // pas de frein en l'air (comme GorillaLocomotion)
+  AIR_DRAG: 0.15,       // frein en l'air
   GROUND_DRAG: 6.0,     // frein quand le corps glisse au sol
   BOUNCE: 0.15,         // rebond du corps sur les murs ; jamais sur le sol
   HISTORY: 6,           // images utilisées pour calculer l'élan
@@ -34,7 +34,7 @@ export const CFG = {
   CLIP_DRIVEN: true,    // l'élan ne pousse pas dans les obstacles
   // idées reprises de GorillaLocomotion (Another Axiom, licence MIT) :
   BODY_HISTORY: true,   // l'élan = comment le corps a VRAIMENT bougé sous les mains (pas ce que la main voulait)
-  LAUNCH_MIN: 0.4,      // m/s : en dessous, lâcher ne lance pas (pas de petite dérive)
+  LAUNCH_MIN: 0.3,      // m/s : en dessous, lâcher ne lance pas (pas de petite dérive)
   UNSTICK_DIST: 1.0,    // main tirée à plus d'1 m de sa prise (à travers un mur…) → elle lâche
   MAX_ARM: 1.5,         // une main ne s'éloigne jamais de plus de 1,5 m de la tête
   // v31 : murs et sauts plus proches de GorillaLocomotion
@@ -42,7 +42,7 @@ export const CFG = {
   WALL_SLIDE_MAX: 1.2,  // prise au mur finie : la main contre le mur freine la chute (on glisse à 1,2 m/s au plus)…
   WALL_SLIDE_DRAG: 3.0, // …et freine aussi sur les côtés
   WALL_PUSH: true,      // pendant la glisse, pousser le mur avec la main relance (saut de mur)
-  HISTORY_WEIGHTED: false, // l'élan : les dernières images comptent plus (le saut suit le geste de la fin)
+  HISTORY_WEIGHTED: true, // l'élan : les dernières images comptent plus (le saut suit le geste de la fin)
 };
 // l'ancienne physique (avant les tests), pour comparer
 export const LEGACY = { ...CFG, MAX_STEP: 1e9, MAX_FALL: 1e9, LEDGE_RELEASE: false, CLIP_DRIVEN: false,
@@ -466,7 +466,7 @@ export function createPhysics(solids, cfg = CFG) {
       launch.divideScalar(wsum);
       if (launch.length() < C.LAUNCH_MIN) launch.set(0, 0, 0);   // geste trop lent : on ne lance pas
       launch.multiplyScalar(C.JUMP_MULT);
-      // (comme GorillaLocomotion : la vitesse du lancer remplace l'ancienne, elle ne s'ajoute pas)
+      launch.add(S.velocity);
       if (launch.length() > C.MAX_SPEED) launch.setLength(C.MAX_SPEED);
       S.velocity.copy(launch);
       S.history.length = 0;
