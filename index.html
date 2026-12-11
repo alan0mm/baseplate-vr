@@ -544,7 +544,7 @@ function setLook(av, look, color) {
   xrayOff(av);
   const big = look === 'big';
   av.look = look;
-  av.size = big ? monsterSize(av === avatar ? WINS.skin : av.skin) : LOOK_SIZE[look] || 1;
+  av.size = big ? (isBossAv(av) ? bossSize() : monsterSize(av === avatar ? WINS.skin : av.skin)) : LOOK_SIZE[look] || 1;
   av.root.scale.setScalar(AVATAR_SCALE * av.size);
   av.balls.forEach(b => b.scale.setScalar(1));                 // les mains-boules grandissent avec le gorille (comme la physique)
   // le pelage prend la couleur du joueur ; le visage, le ventre et les mains (peau claire) ne changent pas
@@ -553,7 +553,7 @@ function setLook(av, look, color) {
   else tintGorilla(av.root, big ? '#ff1a1a' : color, big ? 0.85 : 0.45);
   // le grand monstre, c'est la créature de Lisandro (si elle est chargée ; sinon le grand gorille rouge)
   const crawl = big && !!(crawlerTemplate || crawlerTemplate2);
-  const want = crawlerTemplateFor(av === avatar ? WINS.skin : av.skin);          // le monstre choisi (nouveau / ancien)
+  const want = isBossAv(av) && crawlerTemplate ? crawlerTemplate : crawlerTemplateFor(av === avatar ? WINS.skin : av.skin);   // (le boss : toujours le gros)          // le monstre choisi (nouveau / ancien)
   if (crawl && av.crawler && av.crawler.tpl !== want) { scene.remove(av.crawler.root); av.crawler = null; }
   if (crawl && !av.crawler) { av.crawler = makeCrawler(av === avatar, want); av.crawler.tpl = want; }
   av.crawlerOn = crawl;
@@ -1338,7 +1338,7 @@ function lookKey() {
 function applyMyLook(look) {
   ME.look = look;
   const key = myLookKey = lookKey();
-  playerSize = look === 'big' ? monsterSize(WINS.skin) : LOOK_SIZE[key] || 1;
+  playerSize = look === 'big' ? (iAmBoss() ? bossSize() : monsterSize(WINS.skin)) : LOOK_SIZE[key] || 1;
   rig.scale.setScalar(playerSize);                              // tout mon espace (tête, mains) grandit
   PCFG.HEAD_RADIUS = CFG.HEAD_RADIUS * playerSize;
   PCFG.BODY_RADIUS = CFG.BODY_RADIUS * playerSize;
@@ -2765,6 +2765,7 @@ function onNet(m) {
     for (let i = 0; i < 2; i++) if (held[i] && held[i].v === from) held[i] = null;
   } else if (m.t === 'punch') {
     gotPunch(m.v);
+    if (net.isHost && bossRound()) hostBossDmg(from, 'punch');
   } else if (m.t === 'role') {
     if (net.isHost) hostRole(from, m.r);
   } else if (m.t === 'shot') {
@@ -2871,12 +2872,12 @@ const TAG = { mode: 'infection', round: 0, phase: 'wait', it: new Set(), graceUn
   roundStart: 0, roundEndAt: 0, win: null, stats: new Map(), scores: [], warned: new Set(),
   roles: new Map(), corpses: new Map(),   // Be the monster : le rôle de chacun (voir LES ROLES) et les corps par terre
   dead: new Set(), lastMonster: null,     // Be the monster : les gorilles morts pendant la manche
-  variant: 'one', map: 'foret', votes: new Map(), vc: Array(8).fill(0), players: new Set(), step: 'map' };
+  variant: 'one', map: 'foret', votes: new Map(), vc: Array(9).fill(0), players: new Set(), step: 'map' };
 // Be the monster : les 4 maps et les 4 modes (on vote au Camp)
 const MAPS = ['foret', 'terrier', 'ruines', 'chantier'];
-const MODES = ['one', 'shape', 'duo', 'horde'];
+const MODES = ['one', 'shape', 'duo', 'horde', 'boss'];
 const MAP_NAME = { foret: 'LA JUNGLE', terrier: "L'ARENE", ruines: 'LES RUINES', chantier: 'LE CHANTIER' };
-const MODE_NAME = { one: '1 MONSTRE', shape: 'SHAPESHIFTER', duo: '2 MONSTRES', horde: 'LA HORDE' };
+const MODE_NAME = { one: '1 MONSTRE', shape: 'SHAPESHIFTER', duo: '2 MONSTRES', horde: 'LA HORDE', boss: 'BOSS' };
 const MONSTER_WAKE = 10000;            // le monstre se réveille 10 s après le début : les gorilles ont le temps de se cacher   // 1 monstre / shapeshifter, la map, les votes, ceux de la manche
 const ROUND_TIME = 180000;             // une manche dure 3 minutes au plus : après, les survivants gagnent
 // Be the monster, au Camp entre deux manches : d'abord 20 s pour voter la map, puis 10 s pour le mode
@@ -2955,6 +2956,7 @@ function monsterTick(now, ids) {
     const n = TAG.variant === 'duo' && ids.length >= 3 ? 2 : 1;
     if (n === 2 && pool.length < 2) pool.push(TAG.lastMonster);
     TAG.it = new Set(pool.slice(0, n)); TAG.lastMonster = pool[0];
+    TAG.bhp = BOSS_HP;                                 // (mode BOSS : 100 PV)
     TAG.graceUntil = now + MONSTER_WAKE;               // le monstre ne peut tuer personne avant de se réveiller
     TAG.roundStart = now; TAG.roundEndAt = now + MONSTER_WAKE + ROUND_TIME;
     return true;
@@ -3015,8 +3017,8 @@ function sendTagState(now) {
   TAG.sentAt = now;
   const m = { t: 'tagst', mode: TAG.mode, round: TAG.round, phase: TAG.phase, it: [...TAG.it], grace: Math.max(0, TAG.graceUntil - now),
     end: Math.max(0, TAG.endUntil - now), last: TAG.last, left: Math.max(0, TAG.roundEndAt - now), win: TAG.win, sc: scoreList(),
-    dead: [...TAG.dead], vr: TAG.variant, mp: TAG.map, vc: TAG.vc, pl: [...TAG.players], st: TAG.step,
-    ro: [...TAG.roles].map(([id, x]) => [id, x.r, x.ammo, x.used ? 1 : 0, Math.max(0, x.shotAt + SHOT_WAIT - now)]), cp: [...TAG.corpses].map(([id, c]) => [id, ...c]) };
+    bh: TAG.bhp, dead: [...TAG.dead], vr: TAG.variant, mp: TAG.map, vc: TAG.vc, pl: [...TAG.players], st: TAG.step,
+    ro: [...TAG.roles].map(([id, x]) => [id, x.r, x.ammo, x.used ? 1 : 0, Math.max(0, x.shotAt + shotWait() - now)]), cp: [...TAG.corpses].map(([id, c]) => [id, ...c]) };
   applyTagState(m);                 // l'hôte s'applique son propre état…
   net.send(m);                      // …et l'envoie à tous
 }
@@ -3064,16 +3066,17 @@ function applyTagState(m) {
     TAG.variant = MODES.includes(m.vr) ? m.vr : 'one';
     TAG.step = m.st === 'mode' ? 'mode' : 'map';
     TAG.map = MAPS.includes(m.mp) ? m.mp : 'foret';
-    TAG.vc = Array.isArray(m.vc) && m.vc.length === 8 ? m.vc.map(n => +n || 0) : Array(8).fill(0);
+    TAG.vc = Array.isArray(m.vc) && m.vc.length === 9 ? m.vc.map(n => +n || 0) : Array(9).fill(0);
     TAG.players = new Set(Array.isArray(m.pl) ? m.pl.filter(x => typeof x === 'string') : []);
     TAG.it = new Set(m.it.filter(x => typeof x === 'string'));
-    TAG.roles = new Map((Array.isArray(m.ro) ? m.ro : []).filter(x => Array.isArray(x) && ROLES.includes(x[1])).map(([id, r, ammo, used, wait]) => [id, { r, ammo: +ammo || 0, used: !!used, shotAt: now - SHOT_WAIT + (+wait || 0) }]));
+    TAG.roles = new Map((Array.isArray(m.ro) ? m.ro : []).filter(x => Array.isArray(x) && ROLES.includes(x[1])).map(([id, r, ammo, used, wait]) => [id, { r, ammo: +ammo || 0, used: !!used, shotAt: now - shotWait() + (+wait || 0) }]));
     TAG.corpses = new Map((Array.isArray(m.cp) ? m.cp : []).filter(x => Array.isArray(x) && isNums(x.slice(1), 4)).map(([id, ...c]) => [id, c]));
     TAG.graceUntil = now + (+m.grace || 0); TAG.endUntil = now + (+m.end || 0);
     TAG.last = m.last && typeof m.last.v === 'string' ? m.last : null;
     TAG.roundEndAt = now + (+m.left || 0);
     TAG.win = ['it', 'surv', 'monster'].includes(m.win) ? m.win : null;
     TAG.dead = new Set(Array.isArray(m.dead) ? m.dead.filter(x => typeof x === 'string') : []);
+    TAG.bhp = Number.isFinite(+m.bh) ? THREE.MathUtils.clamp(+m.bh, 0, BOSS_HP) : BOSS_HP;
   }
   TAG.scores = Array.isArray(m.sc) ? m.sc.filter(r => Array.isArray(r) && r.length === 5).slice(0, 10) : [];
   const newRound = TAG.phase === 'play' && tagSeen.round !== TAG.round;
@@ -3132,7 +3135,7 @@ function startMonsterRound() {
   } else if (iAmMonster()) {
     // 1 MONSTRE : le monstre est grand tout de suite, loin de l'arrivée des autres
     applyMyLook('big');
-    teleportTo(randomSpot(map, ax, az, 9));
+    teleportTo(TAG.variant === 'boss' ? bossSpot(map, ax, az) : randomSpot(map, ax, az, 9));
   } else {
     if (ME.look !== 'base') applyMyLook('base');
     teleportTo([ax + (Math.random() * 2 - 1) * 2, 0, az + (Math.random() * 2 - 1) * 1]);
@@ -3175,6 +3178,7 @@ function monsterAnnounce() {
     }
     else toast(MAP_NAME[TAG.map] + ' - ' + MODE_NAME[TAG.variant] + ' : ' + (shape ? 'UN SHAPESHIFTER SE CACHE PARMI VOUS !'
       : names + (TAG.it.size > 1 ? ' SONT LES MONSTRES' : ' EST LE MONSTRE') + ', CACHE-TOI ! (' + wake + ' S)'), '#ff6b6b', 4000);
+    if (TAG.variant === 'boss' && inRound()) toast(iAmMonster() ? 'TU ES LE BOSS ! 100 PV - TU TE REVEILLES DANS ' + wake + ' S' : names + ' EST LE BOSS (100 PV) ! TOUS ENSEMBLE !', '#ff922b', 4500);
   } else if (TAG.phase === 'play' && TAG.last && TAG.last.round === TAG.round) {
     const key = TAG.round + ':' + TAG.last.v;
     if (key !== tagSeen.lastKey) {
@@ -3192,6 +3196,7 @@ function monsterAnnounce() {
     const who = shape && monster !== net.myId ? ' (LE SHAPESHIFTER ETAIT ' + nameOf(monster) + ')' : '';
     if (TAG.win === 'monster' ? iAmMonster() : (!iAmMonster() && !TAG.dead.has(net.myId) && inRound())) addWin(TAG.win === 'monster');
     if (TAG.win === 'monster') toast((iAmMonster() ? 'TU AS GAGNE ! TOUT LE MONDE EST MORT' : 'LE MONSTRE A GAGNE ! ON REFAIT') + who, '#ffd43b', 4000);
+    else if (TAG.variant === 'boss' && TAG.bhp <= 0) toast(iAmMonster() ? 'TU ES VAINCU ! LES GORILLES GAGNENT' : 'LE BOSS EST VAINCU ! LES GORILLES GAGNENT', '#69db7c', 4000);
     else toast((iAmMonster() || TAG.dead.has(net.myId) || !inRound() ? 'TEMPS FINI : LES GORILLES ONT SURVECU' : 'TU AS SURVECU ! TU GAGNES') + who, '#69db7c', 4000);
   }
 }
@@ -3805,6 +3810,7 @@ function updatePunch(now, dt) {
       try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.9, 80); } catch (e) { }
       net.send({ t: 'punch', v: hit.id });
       gotPunch(hit.id);
+      if (net.isHost && bossRound()) hostBossDmg(net.myId, 'punch', now);   // mode BOSS : 3 PV
     }
     f.touch = !!hit;
   });
@@ -3813,7 +3819,7 @@ function updatePunch(now, dt) {
 function gotPunch(v) {
   const now = performance.now(), h = headOfId(v);
   if (h) punchSound(h);
-  if (v !== net.myId || deadUntil) return;
+  if (v !== net.myId || deadUntil || bossRound()) return;     // (le boss n'est pas bloqué : il perd des PV)
   punchedUntil = Math.min(now + PUNCH_MAX, Math.max(now, punchedUntil) + PUNCH_STUN);
   buzz(1, 150);
 }
@@ -3855,17 +3861,20 @@ const headOfId = id => id === net.myId ? myHead() : remotes.get(id)?.head;
 function hostRole(id, r) {
   if (TAG.mode !== 'monster' || TAG.phase !== 'play' || !TAG.players.has(id) || TAG.roles.has(id) || !ROLES.includes(r)) return;
   if (TAG.it.has(id) && TAG.variant !== 'shape') return;
+  if (r === 'ninj' && TAG.variant === 'boss') return;
   TAG.roles.set(id, { r, ammo: r === 'sher' ? AMMO : 0, used: false, shotAt: -1e9 });
   sendTagState(performance.now());
 }
 function mayShoot(id) {
   const x = roleOf(id), now = performance.now();
-  return !!x && x.r === 'sher' && isAlive(id) && !isFake(id) && x.ammo > 0 && now >= TAG.graceUntil && now - x.shotAt > SHOT_WAIT - 500;
+  return !!x && x.r === 'sher' && isAlive(id) && !isFake(id) && x.ammo > 0 && now >= TAG.graceUntil && now - x.shotAt > shotWait() - 500;
 }
 function hostShot(id, hit) {
   if (!mayShoot(id)) return;
   const x = TAG.roles.get(id), now = performance.now();
-  x.ammo--; x.shotAt = now;
+  if (!bossRound()) x.ammo--;                          // mode BOSS : balles infinies
+  x.shotAt = now;
+  if (bossRound()) { if (hit && TAG.it.has(hit)) hostBossDmg(id, 'shot', now); sendTagState(now); return; }   // 2 PV, pas d'assommé, pas de tir ami
   let res = null;
   if (hit && hit !== id && isAlive(hit)) {
     if (!TAG.it.has(hit)) {                              // un vrai gorille : les deux meurent
@@ -4040,7 +4049,7 @@ function aimOf(i) { return new THREE.Vector3(0, 0, -1).applyQuaternion(grips[i].
 function shoot(i) {
   const x = canUse(), now = performance.now();
   if (!x || x.r !== 'sher') return;
-  if (isFake(net.myId) || x.ammo <= 0 || now < TAG.graceUntil || now - Math.max(myShotAt, x.shotAt) < SHOT_WAIT) { gunSound(null, true); buzz(0.2, 40); return; }
+  if (isFake(net.myId) || x.ammo <= 0 || now < TAG.graceUntil || now - Math.max(myShotAt, x.shotAt) < shotWait()) { gunSound(null, true); buzz(0.2, 40); return; }
   myShotAt = now;
   const o = handMeshes[i].position.clone(), d = aimOf(i), hit = rayPlayer(o, d).who;
   shotFx(o, d, hit);
@@ -4151,9 +4160,10 @@ function offerRoles() {
   vanishUntil = vanishReadyAt = 0;
   offer = [...roleCards];
   for (let k = offer.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [offer[k], offer[j]] = [offer[j], offer[k]]; }
-  offer.length = 2;
+  if (TAG.variant === 'boss') offer = roleCards.filter(c => c.r !== 'ninj');   // mode BOSS : fighter, healer ou sherif
+  else offer.length = 2;
   roleCards.forEach(c => { c.t = 0; c.m.visible = offer.includes(c); });
-  offer.forEach((c, k) => { c.m.position.set(k ? 0.19 : -0.19, 0, 0); c.m.scale.setScalar(1); });
+  offer.forEach((c, k) => { c.m.position.set((k - (offer.length - 1) / 2) * 0.38, 0, 0); c.m.scale.setScalar(1); });
   roleUntil = inRound() && (!iAmMonster() || TAG.variant === 'shape') ? performance.now() + ROLE_TIME : 0;
   if (!roleUntil) return;
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).setY(0);
@@ -4274,14 +4284,15 @@ function updateRoles(now, dt) {
     else if (now < vanishReadyAt) { text = 'RECHARGE : ' + Math.ceil((vanishReadyAt - now) / 1000) + ' S'; color = '#ffd43b'; k = 1 - (vanishReadyAt - now) / VANISH_WAIT; }
     else text = 'NINJA : BOUTON B';
   } else if (use && use.r === 'sher') {
-    const wait = Math.max(myShotAt, use.shotAt) + SHOT_WAIT - now;
+    const wait = Math.max(myShotAt, use.shotAt) + shotWait() - now, nb = bossRound() ? 'INFINIES' : use.ammo;
     color = '#f2b134';
     if (isFake(net.myId)) text = 'FAUX PISTOLET';
     else if (use.ammo <= 0) { text = 'VIDE : TROUVE UN SHERIF MORT'; color = '#868e96'; k = 0; }
-    else if (monsterAsleep()) text = 'BALLES : ' + use.ammo + ' (LE MONSTRE DORT)';
-    else if (wait > 0) { text = 'BALLES : ' + use.ammo + ' - ' + Math.ceil(wait / 1000) + ' S'; color = '#ffd43b'; k = 1 - wait / SHOT_WAIT; }
-    else text = 'BALLES : ' + use.ammo + ' - PRET';
+    else if (monsterAsleep()) text = 'BALLES : ' + nb + ' (LE MONSTRE DORT)';
+    else if (wait > 0) { text = 'BALLES : ' + nb + ' - ' + Math.ceil(wait / 1000) + ' S'; color = '#ffd43b'; k = 1 - wait / shotWait(); }
+    else text = 'BALLES : ' + nb + ' - PRET';
   }
+  if (!text && iAmBoss()) { text = 'BOSS : ' + TAG.bhp + ' PV'; color = '#ff922b'; k = TAG.bhp / BOSS_HP; }   // le boss voit ses PV
   cryHud.visible = !!text;
   if (text) drawBar(text, color, k);
 }
@@ -4375,6 +4386,70 @@ function updateStruggle(dt) {
   }
 }
 
+// ---------- MODE BOSS (un 5e mode de Be the monster) ----------
+// Un joueur au hasard est le BOSS : le gros monstre, 3 fois plus grand, avec 100 PV (c'est l'hôte qui les compte).
+// Les gorilles choisissent entre 3 rôles (pas de ninja) : FIGHTER (chaque coup de poing : 3 PV, sans bloquer le boss),
+// SHERIF (balles infinies, une toutes les 2 s, 2 PV chacune, sans l'assommer), HEALER (comme d'habitude).
+// Le boss tue les gorilles comme le monstre ; à 0 PV, les gorilles gagnent.
+const BOSS_HP = 100, BOSS_PUNCH = 3, BOSS_SHOT = 2;
+TAG.bhp = BOSS_HP;
+function bossSize() { return BIG_SIZE * 3; }
+function shotWait() { try { return TAG.mode === 'monster' && TAG.variant === 'boss' ? 2000 : SHOT_WAIT; } catch (e) { return 15000; } }
+function bossRound() { try { return TAG.mode === 'monster' && TAG.variant === 'boss' && TAG.phase === 'play'; } catch (e) { return false; } }
+function bossId() { try { return bossRound() ? [...TAG.it][0] || null : null; } catch (e) { return null; } }
+function iAmBoss() { try { return !!net.myId && bossId() === net.myId; } catch (e) { return false; } }
+function isBossAv(av) { try { const id = bossId(); if (!id) return false; return id === net.myId ? av === avatar : remotes.get(id)?.av === av; } catch (e) { return false; } }
+// le boss arrive dans la map à un endroit assez grand pour lui
+function bossSpot(map, ax, az) {
+  let first = null;
+  for (let k = 0; k < 40; k++) {
+    const s = randomSpot(map, ax, az, 9);
+    if ([3.5, 5, 6.5].every(y => !phys.deepest(new THREE.Vector3(s[0], y, s[2]), 1.0))) return s;
+    first = first || s;
+  }
+  return first;
+}
+// (hôte) un coup de poing ou une balle sur le boss
+const bossPunchAt = new Map();
+function hostBossDmg(id, kind, now = performance.now()) {
+  if (!bossRound() || now < TAG.graceUntil || TAG.it.has(id) || TAG.dead.has(id) || !inRound(id) || !roomIds().includes(id)) return;
+  if (kind === 'punch') { if (now - (bossPunchAt.get(id) || 0) < 90) return; bossPunchAt.set(id, now); }
+  TAG.bhp = Math.max(0, TAG.bhp - (kind === 'shot' ? BOSS_SHOT : BOSS_PUNCH));
+  if (TAG.bhp <= 0) {                                   // le boss est vaincu : les gorilles en vie gagnent
+    roomIds().filter(x => inRound(x) && !TAG.it.has(x) && !TAG.dead.has(x)).forEach(x => { const s = statOf(x); s.wins++; s.best = Math.max(s.best, now - TAG.roundStart); });
+    TAG.phase = 'end'; TAG.win = 'surv'; TAG.endUntil = now + TAG_END;
+  }
+  sendTagState(now);
+}
+// la barre de vie du boss, au-dessus de sa tête (lui la voit en bas, dans la barre des rôles)
+const hpCanvas = document.createElement('canvas'); hpCanvas.width = 256; hpCanvas.height = 40;
+const hpTex = new THREE.CanvasTexture(hpCanvas); hpTex.colorSpace = THREE.SRGBColorSpace;
+const hpWorld = new THREE.Sprite(new THREE.SpriteMaterial({ map: hpTex, depthTest: false, transparent: true, fog: false }));
+hpWorld.renderOrder = 998; hpWorld.visible = false; scene.add(hpWorld);
+let hpDrawn = -1;
+function drawBossBar() {
+  const hp = Math.max(0, Math.round(TAG.bhp));
+  if (hp === hpDrawn) return;
+  hpDrawn = hp;
+  const g = hpCanvas.getContext('2d');
+  g.clearRect(0, 0, 256, 40); g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, 0, 256, 40);
+  g.fillStyle = '#e03131'; g.fillRect(4, 4, 248 * hp / BOSS_HP, 32);
+  g.fillStyle = '#fff'; g.font = `14px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('BOSS ' + hp + ' PV', 128, 21);
+  hpTex.needsUpdate = true;
+}
+function updateBoss() {
+  // la bonne taille : le boss est 3 fois plus grand que le gros monstre (et redevient normal après)
+  remotes.forEach(r => {
+    if (r.av.look !== 'big') return;
+    const want = isBossAv(r.av) ? bossSize() : monsterSize(r.av.skin);
+    if (Math.abs((r.av.size || 1) - want) > 1e-3) setLook(r.av, 'big', String(r.color || '#ffffff'));
+  });
+  if (ME.look === 'big') { const want = iAmBoss() ? bossSize() : monsterSize(WINS.skin); if (Math.abs(playerSize - want) > 1e-3) applyMyLook('big'); }
+  const id = bossId(), r = id && id !== net.myId ? remotes.get(id) : null;
+  hpWorld.visible = !!r && !r.rag;
+  if (hpWorld.visible) { hpWorld.position.copy(r.head); hpWorld.position.y += 0.45 * (r.av.size || 1); hpWorld.scale.set(1.6, 0.25, 1); drawBossBar(); }
+}
+
 function updateTag(now, dt) {
   checkAButton();
   watchShapeshifter();
@@ -4383,7 +4458,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updateScream(); updateRoles(now, dt); updatePunch(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
+  updateShiftSize(); updateScream(); updateRoles(now, dt); updatePunch(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten(); updateBoss();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -4612,6 +4687,10 @@ const ART = {
     g.fillStyle = '#7a1010'; g.beginPath(); g.arc(128, 95, 38, -Math.PI / 2, Math.PI / 2); g.fill(); g.fillRect(128, 120, 50, 90);
     g.fillStyle = '#fff'; g.fillRect(104, 85, 10, 8); g.fillStyle = '#ffd43b'; g.fillRect(142, 85, 10, 8);
   },
+  boss: g => {                                         // un monstre géant avec une couronne
+    g.fillStyle = '#7a1010'; g.beginPath(); g.arc(128, 115, 58, 0, 7); g.fill(); g.fillRect(60, 145, 136, 80);
+    g.fillStyle = '#ffd43b'; g.fillRect(96, 38, 64, 16); [96, 120, 144].forEach(x => g.fillRect(x, 24, 16, 16)); g.fillRect(100, 104, 16, 10); g.fillRect(140, 104, 16, 10);
+  },
   duo: g => {                                          // deux monstres côte à côte
     [[92, 0.8], [164, 0.8]].forEach(([x, s]) => {
       g.fillStyle = '#7a1010'; g.beginPath(); g.arc(x, 100, 30 * s / 0.8, 0, 7); g.fill(); g.fillRect(x - 32, 118, 64, 90);
@@ -4651,13 +4730,13 @@ const ART = {
   },
 };
 const PAD_SUB = { one: ['un grand monstre', 'chasse les gorilles'], shape: ['cache en gorille,', 'A = se transformer'],
-  duo: ['deux monstres', '(a partir de 3 joueurs)'], horde: ['chaque mort revient', 'en monstre !'],
+  duo: ['deux monstres', '(a partir de 3 joueurs)'], horde: ['chaque mort revient', 'en monstre !'], boss: ['un boss geant 100 PV', 'fighter healer sherif'],
   foret: ['la foret, les arbres', 'et la cabane'], terrier: ['le terrier, les fentes', 'et les tunnels'],
   ruines: ['le temple, les colonnes', 'et les arches'], chantier: ['les conteneurs, la grue', "et l'echafaudage"] };
 const PAD_COLOR = { foret: '#2f9e44', terrier: '#f76707', ruines: '#e0b84a', chantier: '#1c7ed6',
-  one: '#e03131', shape: '#ae3ec9', duo: '#c2255c', horde: '#5c940d' };
+  one: '#e03131', shape: '#ae3ec9', duo: '#c2255c', horde: '#5c940d', boss: '#f08c00' };
 // 4 dalles : pendant le vote de la map, ce sont les 4 maps ; pendant le vote du mode, les 4 modes (le panneau change)
-const campPads = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz], i) => {
+const campPads = [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1]].map(([sx, sz], i) => {
   const x = CX + sx * CAMP.PAD_D, z = CZ + sz * CAMP.PAD_D;
   const pad = new THREE.Mesh(new THREE.BoxGeometry(CAMP.PAD, 0.06, CAMP.PAD), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   pad.position.set(x, 0.03, z);
@@ -4673,7 +4752,7 @@ const campPads = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sz], i) => {
   scene.add(sign);
   const opt = (kind, val) => ({ kind, val, title: kind === 'm' ? MAP_NAME[val] : MODE_NAME[val], color: new THREE.Color(PAD_COLOR[val]),
     tex: signTexture(kind === 'm' ? MAP_NAME[val] : MODE_NAME[val], PAD_SUB[val], PAD_COLOR[val], ART[val]) });
-  return { x, z, pad, sign, m: opt('m', MAPS[i]), v: opt('v', MODES[i]) };
+  return { x, z, pad, sign, m: i < MAPS.length ? opt('m', MAPS[i]) : null, v: opt('v', MODES[i]) };   // (la 5e dalle : seulement pour le mode)
 });
 const votingKind = () => TAG.mode === 'monster' && TAG.phase === 'lobby' ? (TAG.step === 'map' ? 'm' : 'v') : null;
 const padOpt = p => p[votingKind() || 'm'];            // hors vote : les panneaux montrent les maps
@@ -4764,7 +4843,7 @@ function drawAntreBoard() {
   else if (TAG.phase === 'play') {
     big = clock2(TAG.roundEndAt - now);
     const alive = roomIds().filter(id => inRound(id) && !TAG.it.has(id) && !TAG.dead.has(id)).length;
-    small = monsterAsleep() ? 'LE MONSTRE DORT : ' + Math.ceil((TAG.graceUntil - now) / 1000) + ' S' : 'MANCHE ' + TAG.round + ' - ' + alive + ' EN VIE';
+    small = monsterAsleep() ? 'LE MONSTRE DORT : ' + Math.ceil((TAG.graceUntil - now) / 1000) + ' S' : TAG.variant === 'boss' ? 'BOSS ' + TAG.bhp + ' PV - ' + alive + ' EN VIE' : 'MANCHE ' + TAG.round + ' - ' + alive + ' EN VIE';
   } else { big = TAG.win === 'monster' ? 'MONSTRE' : 'SURVIE'; small = TAG.win === 'monster' ? 'LE MONSTRE A GAGNE' : 'LES GORILLES ONT GAGNE'; col = '#69db7c'; }
   g.fillStyle = col; g.font = `${big.length > 5 ? 64 : 92}px ${PX}`; g.fillText(big, W / 2, 205);
   g.fillStyle = '#ccc'; g.font = `16px ${PX}`; g.fillText(small, W / 2, 295);
@@ -4772,6 +4851,7 @@ function drawAntreBoard() {
   g.font = `13px ${PX}`;
   const line = (list, names, from, y, on) => {
     g.fillStyle = on ? '#fff' : '#666';
+    g.font = (list.length > 4 ? '11px ' : '13px ') + PX;
     g.fillText(list.map((k, i) => names[k].replace(/^(LA |LE |LES |L')/, '') + ' ' + TAG.vc[from + i]).join('  '), W / 2, y);
   };
   line(MAPS, MAP_NAME, 0, 360, TAG.step === 'map');
@@ -4784,6 +4864,8 @@ function antreSigns() {
   const voting = votingKind();
   campPads.forEach(p => {
     const o = padOpt(p);
+    p.pad.visible = p.sign.visible = !!o;
+    if (!o) return;
     if (p.sign.material.map !== o.tex) { p.sign.material.map = o.tex; p.sign.material.needsUpdate = true; }
     const chosen = (o.kind === 'v' ? TAG.variant : TAG.map) === o.val;
     p.pad.material.color.copy(o.color).multiplyScalar(chosen ? 1 : voting ? 0.5 : 0.25);
@@ -4800,7 +4882,7 @@ function checkPads(now) {
   const h = myHead(), half = CAMP.PAD / 2;
   for (const p of campPads) {
     const o = p[voting];
-    if (Math.abs(h.x - p.x) < half && Math.abs(h.z - p.z) < half && padVote[voting] !== o.val) {
+    if (o && Math.abs(h.x - p.x) < half && Math.abs(h.z - p.z) < half && padVote[voting] !== o.val) {
       padVote[voting] = o.val;
       myVote(voting, o.val);
       toast('TON VOTE : ' + o.title, '#' + o.color.getHexString(), 1500);
@@ -4824,7 +4906,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 64;
+const GAME_VERSION = 65;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -4898,7 +4980,7 @@ function joinRoom(code, key = code) {
   TAG.mode = pickedMode;                                          // le mode choisi s'applique maintenant
   TAG.phase = 'wait'; TAG.it.clear(); TAG.round = 0; tagSeen.round = 0; tagSeen.phase = 'wait';
   TAG.stats.clear(); TAG.scores = []; TAG.win = null; TAG.dead.clear(); TAG.lastMonster = null;
-  TAG.variant = 'one'; TAG.map = 'foret'; TAG.votes.clear(); TAG.vc = Array(8).fill(0); TAG.players.clear(); padVote = { v: null, m: null };
+  TAG.variant = 'one'; TAG.map = 'foret'; TAG.votes.clear(); TAG.vc = Array(9).fill(0); TAG.players.clear(); padVote = { v: null, m: null };
   refreshTagColors();
   net.join(typed, (pickedMode === 'monster' ? 'monstre-' : '') + key);   // une salle par mode
   if (pickedMode === 'monster' && zoneOf(myHead()) !== 'antre') teleportTo(antreSpot());   // Be the monster : on arrive dans l'Antre
