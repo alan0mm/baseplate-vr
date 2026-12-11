@@ -5,10 +5,22 @@
 </head><body><h3>Tests physique : ancienne vs nouvelle (joueur) + mannequin</h3><table id="t"><tr><th>test</th><th>ancienne</th><th>nouvelle</th><th>attendu</th></tr></table><pre id="log"></pre>
 <script type="module">
 import * as THREE from 'three';
-import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=31';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=14';
+import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=33';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=39';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
-const solids = LEVEL.map(b => solidOf(b, THREE.Vector3));
+const realSolids = LEVEL.map(b => solidOf(b, THREE.Vector3));   // la vraie carte du jeu
+// La carte des tests ne change JAMAIS, même quand on change la carte du jeu (sinon les tests cherchent des murs qui n'existent plus).
+const TEST_LEVEL = [
+  [0, -0.5, 0, 120, 1, 120],          // le sol (dessus à y = 0)
+  [0, 1.5, -8, 10, 3, 0.4],           // grand mur devant
+  [-5, 1.5, -5, 0.4, 3, 6],           // mur à gauche
+  [3, 0.4, -4, 0.8, 0.8, 0.8], [4, 0.4, -4, 0.8, 0.8, 0.8], [3.5, 1.2, -4, 0.8, 0.8, 0.8],   // 3 caisses
+  ...[0, 1, 2, 3, 4, 5].map(i => { const h = 0.5 * (i + 1); return [7, h / 2, -2 - i * 0.8, 2, h, 0.8]; }),   // escalier
+  [7, 3.25, -8, 4, 0.5, 3],           // plateforme en haut de l'escalier
+  [-6, 2.5, 4, 0.6, 5, 0.6], [-4, 2.5, 6, 0.6, 5, 0.6], [-5, 5.15, 5, 3, 0.3, 3],   // 2 piliers et leur plateforme
+  [0, 1.6, 8, 4, 0.4, 2], [-1.8, 0.7, 8, 0.4, 1.4, 2], [1.8, 0.7, 8, 0.4, 1.4, 2],  // tunnel
+];
+const solids = TEST_LEVEL.map(b => solidOf(b, THREE.Vector3));
 const HEAD = V(0, 1.6, 0);
 const REST = [V(-0.25, 1.2, -0.3), V(0.25, 1.2, -0.3)];
 
@@ -280,7 +292,7 @@ function propSim(setup, time = 3, dt = 1 / 72, probe) {
   return M;
 }
 test('Mannequin : debout au départ dans le lobby, immobile (mm)', '< 1', () => {
-  const M = createProp(solids, DUMMY.pos, DUMMY.yaw);
+  const M = createProp(realSolids, DUMMY.pos, DUMMY.yaw);
   const start = M.pos.clone();
   for (let i = 0; i < 300; i++) M.step(1 / 72);
   return M.pos.distanceTo(start) * 1000 + M.tilt() * 1000;
@@ -358,7 +370,7 @@ test('Bras arraché : jamais enfoncé dans un bloc (pire cas, mm)', '< 5', () =>
   return worst * 1000;
 }, v => v < 5);
 test('Zone de test (20, 20) toujours dégagée', 'oui', cfg => {
-  const P = createPhysics(solids, cfg);
+  const P = createPhysics(realSolids, cfg);
   for (let x = 14; x <= 26; x += 0.5) for (let z = 8; z <= 26; z += 0.5)
     if (P.deepest(V(x, 1, z), 1.0)) return 'non';
   return 'oui';

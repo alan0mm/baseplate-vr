@@ -6,7 +6,8 @@
 
 const PREFIX = 'baseplate-vr-salle-';
 
-export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
+// allow(msg, id) : (hôte) ce message d'un joueur est-il permis ? (sinon il n'est ni lu ni relayé)
+export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave, allow }) {
   const N = {
     code: null,          // le code de la salle (null = hors ligne)
     isHost: false,
@@ -41,12 +42,16 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
   N.leave = () => { reset(); N.code = null; setStatus('hors ligne'); };
 
   // essayer de devenir l'hôte ; si quelqu'un l'est déjà, on se connecte à lui
+  // (reset d'abord : jamais deux connexions à la fois, et on oublie qu'on était hôte)
   function claim() {
-    const g = ++gen;
+    reset();
+    const g = gen;
+    let opened = false;
     setStatus('connexion…');
     const p = peer = new window.Peer(PREFIX + N.key);
     p.on('open', id => {
       if (g !== gen) return;
+      opened = true;
       N.isHost = true; N.myId = id;
       setStatus('connecté');
     });
@@ -54,34 +59,70 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
     p.on('call', call => { if (g === gen && N.onCall) N.onCall(call); else call.close(); });   // chat vocal
     p.on('error', err => {
       if (g !== gen) return;
-      if (err.type === 'unavailable-id') { try { p.destroy(); } catch (e) { /* rien */ } joinAsClient(); }
-      else retryLater(g, err);
+      if (!opened) {
+        if (err.type === 'unavailable-id') joinAsClient();
+        else retryLater(g, err);
+        return;
+      }
+      // déjà hôte : les joueurs connectés le restent, même si le serveur PeerJS ne répond plus (keepAlive s'en occupe)
+      console.warn('réseau (hôte) :', err.type, err);
+      if (err.type === 'unavailable-id' && !N.conns.size) retryLater(g, err);   // quelqu'un a pris mon code et je suis seul : je le rejoins
     });
-    p.on('disconnected', () => { if (g === gen && !p.destroyed) { try { p.reconnect(); } catch (e) { /* rien */ } } });
+    keepAlive(p, g);
   }
 
   function joinAsClient() {
-    const g = ++gen;
+    reset();
+    const g = gen;
+    const hostId = PREFIX + N.key;
+    let opened = false;
     const p = peer = new window.Peer();
     p.on('call', call => { if (g === gen && N.onCall) N.onCall(call); else call.close(); });   // chat vocal
     p.on('open', id => {
-      if (g !== gen) return;
+      if (g !== gen || opened) return;                      // (« open » revient aussi après une reconnexion)
+      opened = true;
       N.myId = id;
-      N.host = p.connect(PREFIX + N.key, { reliable: true });
+      N.host = p.connect(hostId, { reliable: true });
       wire(N.host, g);
+      // l'hôte ne décroche pas : on recommence
+      setTimeout(() => { if (g === gen && !N.host.open) retryLater(g, { type: 'host-timeout' }); }, 15000);
     });
     p.on('error', err => {
       if (g !== gen) return;
-      // l'hôte vient de partir : on essaie de prendre sa place (petit délai au hasard pour ne pas tous y aller en même temps)
-      if (err.type === 'peer-unavailable') { try { p.destroy(); } catch (e) { /* rien */ } setTimeout(() => { if (g === gen) claim(); }, 200 + Math.random() * 800); }
-      else retryLater(g, err);
+      if (N.host && N.host.open) { console.warn('réseau :', err.type, err); return; }   // la partie marche : un appel vocal raté n'est pas grave
+      if (!opened) { retryLater(g, err); return; }
+      if (err.type === 'peer-unavailable') {
+        // c'est l'hôte qui n'existe plus (et pas un joueur qu'on appelait) : on essaie de prendre sa place
+        if (String(err.message).endsWith(hostId)) takeOver();
+      } else if (err.type !== 'network') retryLater(g, err);
+    });
+    keepAlive(p, g);
+  }
+
+  // le serveur PeerJS a coupé : on s'y rebranche toutes les 2 s (les joueurs déjà connectés ne sont pas touchés)
+  function keepAlive(p, g) {
+    p.on('disconnected', () => {
+      setTimeout(() => {
+        if (g !== gen || p.destroyed || !p.disconnected) return;
+        try { p.reconnect(); } catch (e) { /* rien */ }
+      }, 2000);
     });
   }
 
+  // reprendre la salle (petit délai au hasard pour ne pas tous y aller en même temps)
+  function takeOver() {
+    reset();
+    const g = gen;
+    setTimeout(() => { if (g === gen && N.code) claim(); }, 200 + Math.random() * 800);
+  }
+
   function retryLater(g, err) {
+    if (g !== gen) return;
     console.warn('réseau :', err && err.type, err);
+    reset();
+    const g2 = gen;
     setStatus('erreur réseau, on réessaie…');
-    setTimeout(() => { if (g === gen && N.code) claim(); }, 3000);
+    setTimeout(() => { if (g2 === gen && N.code) claim(); }, 3000);
   }
 
   function wire(c, g) {
@@ -95,21 +136,24 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
       if (g !== gen || !msg || typeof msg !== 'object') return;
       N.lastRecv = Date.now();
       if (N.isHost) {
+        if (N.conns.get(c.peer) !== c) return;
         msg.from = c.peer;                                  // l'hôte sait qui parle
+        if (allow && !allow(msg, c.peer)) return;           // message interdit ou mal fait : on le jette
         N.conns.forEach((o, id) => { if (id !== c.peer && o.open) o.send(msg); });
       }
-      onMessage(msg);
+      try { onMessage(msg); } catch (e) { console.warn('message illisible :', msg.t, e); }
     });
     const gone = () => {
       if (g !== gen) return;
       if (N.isHost) {
-        if (N.conns.delete(c.peer)) onPeerLeave && onPeerLeave(c.peer);
+        if (N.conns.get(c.peer) !== c) return;
+        N.conns.delete(c.peer);
+        try { c.close(); } catch (e) { /* rien */ }
+        onPeerLeave && onPeerLeave(c.peer);
       } else {
         // l'hôte est parti : quelqu'un doit reprendre la salle
         setStatus('l’hôte est parti, on reprend…');
-        try { peer.destroy(); } catch (e) { /* rien */ }
-        const g2 = ++gen;
-        setTimeout(() => { if (g2 === gen && N.code) claim(); }, 200 + Math.random() * 800);
+        takeOver();
       }
     };
     c.on('close', gone);
@@ -142,9 +186,7 @@ export function createNet({ onMessage, onStatus, onPeerJoin, onPeerLeave }) {
     if (N.isHost || !N.code || !N.host || !N.host.open) return;
     if (Date.now() - N.lastRecv < 15000) return;
     setStatus('l’hôte ne répond plus, on reprend…');
-    reset();
-    const g2 = ++gen;
-    setTimeout(() => { if (g2 === gen && N.code) claim(); }, 200 + Math.random() * 800);
+    takeOver();
   }, 1000);
   return N;
 }

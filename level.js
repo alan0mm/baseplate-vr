@@ -436,7 +436,7 @@ PORTALS.forEach(p => {
 
 // ---------- Le mannequin (un gorille debout dans le lobby, qu'on peut attraper) ----------
 // pos = point au sol sous lui ; yaw = vers où il regarde (ici vers le point de départ)
-export const DUMMY = { pos: [1.5, 0, -2.5], yaw: Math.atan2(-1.5, 2.5) };
+export const DUMMY = { pos: [1.5, 0.02, -2.5], yaw: Math.atan2(-1.5, 2.5) };
 
 // ---------- L'ordinateur du lobby : un bureau avec un clavier pour entrer le code d'une salle ----------
 // x, z = centre du bureau ; top = hauteur du dessus ; on tape les touches avec les mains-boules

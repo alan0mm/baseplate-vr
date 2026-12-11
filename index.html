@@ -31,8 +31,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG, deepestIn } from './physics.js?v=33';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, SKIN_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=38'; // la carte, le mannequin, l'ordinateur, les portails
-import { createNet } from './net.js?v=27';          // le multijoueur
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, SKIN_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=39'; // la carte, le mannequin, l'ordinateur, les portails
+import { createNet } from './net.js?v=28';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
 const PX = "'Press Start 2P', monospace";
@@ -2490,6 +2490,41 @@ const isLocallyHeld = e => held.some(h => h && h.type === 'prop' && h.e === e);
 function dropLocal(e) { held.forEach((h, i) => { if (h && h.type === 'prop' && h.e === e) held[i] = null; }); }
 function dropLocalArm(a) { held.forEach((h, i) => { if (h && h.type === 'arm' && h.a === a) held[i] = null; }); }
 
+// (hôte) l'anti-triche : les messages qu'un joueur a le droit d'envoyer. Tout le reste est jeté
+// (« full », « tagst », « snap » et « sync » : seul l'hôte les envoie).
+const isNums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+const isPQ = o => !!o && isNums(o.p, 3) && isNums(o.q, 4);
+const isPose = o => isPQ(o) && typeof o.id === 'string' && (o.v === undefined || isNums(o.v, 3));
+// seul un monstre (de la manche) peut toucher aux gorilles, et seulement de près
+const HURT_DIST = 8;
+function mayHurt(from, v, asleepOk = false) {
+  if (TAG.mode !== 'monster' || (TAG.phase !== 'play' && TAG.phase !== 'end') || !TAG.it.has(from)) return false;
+  if (!asleepOk && performance.now() < TAG.graceUntil) return false;
+  if (v === 'dummy') return true;
+  const a = remotes.get(from)?.head, b = v === net.myId ? myHead() : remotes.get(v)?.head;
+  return !!a && !!b && v !== from && a.distanceTo(b) < HURT_DIST;
+}
+const isMine = (m, kind, from) => typeof m.id === 'string' && m.id.startsWith(kind + '-' + from + '-');
+function allowMsg(m, from) {
+  switch (m.t) {
+    case 's':
+      if (!isNums(m.h, 3) || !isNums(m.hq, 4) || (m.v !== undefined && !isNums(m.v, 3))) return false;
+      if (!Array.isArray(m.hands) || m.hands.length !== 2 || !m.hands.every(isPQ)) return false;
+      if (m.hold !== undefined && !(Array.isArray(m.hold) && m.hold.length <= 2 && m.hold.every(isPose))) return false;
+      if (m.pull && !isNums(m.pull.t, 3)) m.pull = null;
+      if (m.carry && !(isNums(m.carry.t, 3) && mayHurt(from, m.carry.v, true))) delete m.carry;
+      return true;
+    case 'grab': return typeof m.id === 'string';
+    case 'rel': return isPose(m) && isNums(m.v, 3);
+    case 'rip': return (m.s === 'G' || m.s === 'D') && isPQ(m);
+    case 'throw': return isNums(m.vel, 3) && Math.hypot(...m.vel) <= THROW_MAX + 0.1 && mayHurt(from, m.v, true);
+    case 'behead': return isMine(m, 'head', from) && isPQ(m) && mayHurt(from, m.v);
+    case 'parm': return isMine(m, 'parm', from) && isPQ(m) && mayHurt(from, m.v);
+    case 'split': return isMine(m, 'split', from) && isNums(m.d, 3) && mayHurt(from, m.v);
+    case 'escape': case 'eaten': case 'tagreq': case 'died': case 'mvote': return true;
+    default: return false;
+  }
+}
 const net = createNet({
   onMessage: onNet,
   onStatus: () => { if (!net.code) clearRemotes(); drawScreen(); },
@@ -2499,6 +2534,7 @@ const net = createNet({
     net.sendTo(id, { t: 'snap', things: things.map(poseOf) });   // un nouveau : on lui dit où sont les objets
   },
   onPeerLeave: id => dropRemote(id),
+  allow: allowMsg,
 });
 
 // étiquette avec le nom, au-dessus de la tête
@@ -2726,7 +2762,7 @@ const ROUND_TIME = 180000;             // une manche dure 3 minutes au plus : ap
 // (si tout le monde a voté avant, on passe à la suite au bout de 2 s)
 const MAP_VOTE_TIME = 20000, MODE_VOTE_TIME = 10000, VOTE_DONE_TIME = 2000;
 let antreReady = false;                // le tableau de l'Antre est construit plus bas
-const NAME_MAX = 12;
+const NAME_MAX = 14;
 let codeFresh = false;                 // vrai juste après avoir rejoint une salle : taper efface l'ancien code
 let nameEdit = null;                  // null = on tape un code ; sinon : le nom en train d'être tapé
 const VOICE = { stream: null, on: false, out: new Map(), inc: new Map(), me: null };   // le chat vocal
@@ -3969,7 +4005,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 58;
+const GAME_VERSION = 59;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -3979,7 +4015,7 @@ function drawScreen() {
   g.fillText('v' + GAME_VERSION, 492, 22);     // pour voir si le casque a bien la dernière version
   g.textAlign = 'left';
   if (nameEdit !== null) {             // on tape son nom
-    g.fillStyle = '#69db7c'; g.font = `30px ${PX}`;
+    g.fillStyle = '#69db7c'; g.font = `26px ${PX}`;
     g.fillText('NOM ' + nameEdit + (nameEdit.length < NAME_MAX ? '_' : ''), 20, 62);
     g.font = `11px ${PX}`; g.fillText('OK = garder ce nom, NOM = annuler', 20, 104);
   } else {
