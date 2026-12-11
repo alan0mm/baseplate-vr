@@ -6,7 +6,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { createPhysics, CFG, LEGACY, createProp, ARM_CFG } from './physics.js?v=33';
-import { LEVEL, DUMMY, solidOf } from './level.js?v=41';
+import { LEVEL, DUMMY, solidOf } from './level.js?v=42';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const realSolids = LEVEL.map(b => solidOf(b, THREE.Vector3));   // la vraie carte du jeu
 // La carte des tests ne change JAMAIS, même quand on change la carte du jeu (sinon les tests cherchent des murs qui n'existent plus).

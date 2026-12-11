@@ -638,27 +638,48 @@ export function solidOf([cx, cy, cz, sx, sy, sz], V3) {
   return { min: new V3(cx - sx / 2, cy - sy / 2, cz - sz / 2), max: new V3(cx + sx / 2, cy + sy / 2, cz + sz / 2) };
 }
 
-// ---------- La BANQUE (pâté au nord-ouest du carrefour central) et l'ARMURERIE (pâté au nord-est) ----------
-// Banque : on entre par la porte (au sud). Le hall est public ; derrière le comptoir c'est INTERDIT (gardes et caméras).
-// Au fond, derrière une cloison avec une petite porte, il y a le coffre.
+// ---------- La BANQUE (tout le pâté au nord-ouest du carrefour central) et l'ARMURERIE (au nord-est) ----------
+// On entre par la grande porte (au sud) dans le hall (public). Le comptoir vitré coupe la salle : derrière, c'est INTERDIT.
+// On passe derrière par la porte du personnel (à l'est du comptoir). Au fond : un couloir, le bureau du directeur
+// (son ordinateur donne le code du coffre), la salle des coffres et le grand coffre-fort.
+// Les gardes marchent sur un petit réseau de points (nodes / edges) : ils ne traversent pas les murs.
 export const BANK = (() => {
   const ox = MAP7.x - 15, oz = MAP7.z - 15;                    // le centre du pâté
-  const X0 = ox - 9, X1 = ox + 9, Z0 = oz - 9, Z1 = oz + 8, H = 6, F = 0.2;   // les murs ; F = le dessus du sol
+  const P = (x, z) => [ox + x, oz + z];
+  const nodes = {
+    D: P(0, 12.5), ID: P(0, 7.6),                                // dehors, juste devant la porte ; juste dedans
+    H1: P(-7, 6.6), H2: P(0, 5), H3: P(7, 6.6), H4: P(-7, 3), H5: P(0, 2.6), H6: P(9, 3),   // le hall
+    T1: P(-7, -1.9), T2: P(0, -1.9), T3: P(9, -1.9),            // derrière le comptoir
+    C1: P(8.8, -4.8), V1: P(2, -6.4), V2: P(8, -8.4), V3: P(-2, -6.9),   // le fond (couloir, salle des coffres)
+    OD: P(-4, -5.7), O1: P(-7.5, -5.4), O2: P(-6.2, -8.2),     // le bureau du directeur
+  };
+  const edges = ['D-ID', 'ID-H2', 'ID-H1', 'ID-H3', 'H1-H2', 'H2-H3', 'H1-H4', 'H2-H5', 'H3-H6', 'H4-H5', 'H5-H6', 'H6-T3',
+    'T3-T2', 'T2-T1', 'T3-C1', 'C1-V1', 'C1-V2', 'V1-V2', 'V1-V3', 'V3-OD', 'V1-OD', 'OD-O1', 'O1-O2', 'OD-O2'].map(s => s.split('-'));
   return {
-    X0, X1, Z0, Z1, H, F, door: { x: ox, w: 3, h: 3 },
-    counterZ: oz - 0.5, wallZ: oz - 3, gapX: ox + 7, gapW: 1.4,   // le comptoir, la cloison et sa petite porte
-    forbidZ: oz - 0.1,                                           // derrière cette ligne (vers le nord) : interdit
-    vault: { x: ox, z: Z0 + 1.1, w: 3, h: 2.6, d: 1.6 },         // le coffre (sa porte regarde le sud)
-    teller: { x: ox, z: oz - 1.9, yaw: 0 },                      // la guichetière, derrière le comptoir
+    ox, oz, X0: ox - 10.5, X1: ox + 10.5, Z0: oz - 10.5, Z1: oz + 9.5, H: 7, F: 0.2,
+    door: { x: ox, w: 3.2, h: 3.4 },
+    counterZ: oz + 1, counterX1: ox + 7.5,                       // le comptoir va du mur ouest jusqu'à counterX1
+    wallZ: oz - 3, gapX: ox + 8.8, gapW: 1.6,                    // la cloison du fond et sa porte
+    officeX: ox - 4, officeDoorZ: oz - 5.7, officeDoorW: 1.5,    // le mur du bureau et sa porte
+    forbidZ: oz + 0.55,                                          // au nord de cette ligne : interdit
+    vault: { x: ox + 2, z: oz - 9.25, w: 4.4, h: 3.2, d: 2.5 },  // le coffre-fort (sa porte regarde le sud)
+    computer: { x: ox - 8.5, z: oz - 9.35, y: 0.2 + 0.8 + 0.25 },   // l'ordinateur du directeur (le centre de l'écran)
+    tellers: [P(-6, -0.6), P(-1, -0.6), P(4, -0.6)],             // les 3 caissiers, derrière leurs guichets
+    nodes, edges,
     guards: [
-      { x: X0 + 2.5, z: Z1 - 2, yaw: Math.PI * 0.75, sweep: 1 },                          // dans le hall, près de la porte
-      { x: ox + 5.5, z: oz - 5, yaw: -Math.PI / 2, path: [[ox + 5.5, oz - 5], [ox - 6.5, oz - 5]] },   // il fait des allers-retours au fond
-      { x: X0 + 2, z: Z0 + 2.2, yaw: Math.PI * 0.6, sweep: 1 },                           // à côté du coffre
+      { at: P(2.3, 7.9), look: P(0, 2) },                        // à la porte : il ne bouge pas, il regarde le hall
+      { route: ['H1', 'H2', 'H3', 'H6', 'H5', 'H4'] },           // il tourne dans le hall
+      { route: ['T1', 'T2', 'T3', 'T2'] },                       // derrière les guichets
+      { route: ['C1', 'V2', 'V1', 'V3', 'OD', 'V1'] },           // le fond
+      { route: ['O1', 'O2', 'OD', 'V3', 'OD'] },                 // le bureau et la salle des coffres
     ],
+    extra: 3,                                                    // les renforts (quand l'alarme sonne)
     cams: [
-      { p: [X0 + 0.4, 5.2, Z1 - 0.4], at: [ox, 1, oz + 2] },        // le hall et la porte
-      { p: [ox - 4, 5, oz - 2.7], at: [ox, 1, oz + 3.5] },          // au-dessus du comptoir : voit qui l'enjambe
-      { p: [X1 - 0.4, 5, oz - 3.4], at: [ox - 2, 1, Z0 + 1.5] },    // la salle du coffre
+      { p: [ox - 10.1, 6.2, oz + 9.1], at: [ox + 1, 1, oz + 3] },     // le hall (coin ouest)
+      { p: [ox + 10.1, 6.2, oz + 9.1], at: [ox - 2, 1, oz + 4] },     // le hall (coin est) et la porte du personnel
+      { p: [ox - 10.1, 4.6, oz - 2.6], at: [ox + 4, 1, oz - 0.8] },   // derrière les guichets
+      { p: [ox + 10.1, 4.6, oz - 3.4], at: [ox + 3, 1, oz - 7] },     // le couloir du fond
+      { p: [ox - 3.6, 4.6, oz - 10.1], at: [ox + 4, 1, oz - 6] },     // la salle des coffres
     ],
   };
 })();
@@ -668,40 +689,67 @@ export const ARMORY = (() => {
   return { x: ox, z: oz, top: 1.0, spots: kinds.map((k, i) => ({ kind: k, x: ox - 7.2 + i * 1.8, z: oz - 2 })) };
 })();
 {
-  const B = BANK, STONE = ['#e6e0d2', '#d2cbbb'], MARBLE = ['#efe9dd', '#dcd5c7'], WOOD = ['#6b4429', '#583720'], STEEL = ['#8d949b', '#7a8188'],
-    GOLD = ['#e0b84a', '#c49d36'], RUG = ['#8f2d2d', '#762424'];
-  const ox = (B.X0 + B.X1) / 2, W = B.X1 - B.X0, T = 0.4;
-  slab(ox, B.F, (B.Z0 + B.Z1) / 2, W, B.Z1 - B.Z0, MARBLE, 0.1);                       // le sol
-  add(B.X0 - T / 2, B.H / 2, (B.Z0 + B.Z1) / 2, T, B.H, B.Z1 - B.Z0 + 2 * T, STONE);     // les murs
-  add(B.X1 + T / 2, B.H / 2, (B.Z0 + B.Z1) / 2, T, B.H, B.Z1 - B.Z0 + 2 * T, STONE);
-  add(ox, B.H / 2, B.Z0 - T / 2, W, B.H, T, STONE);
-  const d = B.door, dx0 = d.x - d.w / 2, dx1 = d.x + d.w / 2;                            // la façade avec la porte
-  add((B.X0 + dx0) / 2, B.H / 2, B.Z1 + T / 2, dx0 - B.X0, B.H, T, STONE);
-  add((dx1 + B.X1) / 2, B.H / 2, B.Z1 + T / 2, B.X1 - dx1, B.H, T, STONE);
-  add(d.x, (d.h + B.H) / 2, B.Z1 + T / 2, d.w, B.H - d.h, T, STONE);
-  slab(ox, B.H + 0.3, (B.Z0 + B.Z1) / 2, W + 1.2, B.Z1 - B.Z0 + 1.2, STONE, 0.6);         // le toit
-  [-7, -4, 4, 7].forEach(x => pillar(ox + x, B.Z1 + 1.1, 0.7, B.H, 0.7, MARBLE));        // des colonnes devant
-  slab(ox, B.H + 0.9, B.Z1 + 1.1, W, 2.2, STONE, 0.6);
-  slab(d.x, B.F + 0.02, B.Z1 - 2.5, 2, 4, RUG, 0.04);                                    // un tapis
-  // le comptoir (on peut l'enjamber… mais derrière, c'est interdit)
-  add(ox, B.F + 0.55, B.counterZ, W, 1.1, 0.8, WOOD);
-  slab(ox, B.F + 1.15, B.counterZ, W, 0.9, MARBLE, 0.1);
-  // la cloison du fond avec une petite porte (à l'est)
+  const B = BANK, ox = B.ox, oz = B.oz;
+  const STONE = ['#e6e0d2', '#d2cbbb'], MARBLE = ['#efe9dd', '#dcd5c7'], WOOD = ['#6b4429', '#583720'], STEEL = ['#8d949b', '#7a8188'],
+    GOLD = ['#e0b84a', '#c49d36'], RUG = ['#8f2d2d', '#762424'], GLASSB = ['#6f97bd', '#5a7fa3'], DARK = ['#3a3d42', '#2f3236'],
+    GREEN = ['#3f8f3a', '#33772f'], POT = ['#a0603a', '#8a5030'], LEATHER = ['#2f2f35', '#26262b'], CARPET = ['#2b4a6f', '#243e5d'];
+  const W = B.X1 - B.X0, T = 0.4, F = B.F, H = B.H;
+  slab(ox, F, (B.Z0 + B.Z1) / 2, W, B.Z1 - B.Z0, MARBLE, 0.1);                         // le sol
+  // les murs
+  add(B.X0 - T / 2, H / 2, (B.Z0 + B.Z1) / 2, T, H, B.Z1 - B.Z0 + 2 * T, STONE);
+  add(B.X1 + T / 2, H / 2, (B.Z0 + B.Z1) / 2, T, H, B.Z1 - B.Z0 + 2 * T, STONE);
+  add(ox, H / 2, B.Z0 - T / 2, W, H, T, STONE);
+  const d = B.door, dx0 = d.x - d.w / 2, dx1 = d.x + d.w / 2;                            // la façade et la grande porte
+  add((B.X0 + dx0) / 2, H / 2, B.Z1 + T / 2, dx0 - B.X0, H, T, STONE);
+  add((dx1 + B.X1) / 2, H / 2, B.Z1 + T / 2, B.X1 - dx1, H, T, STONE);
+  add(d.x, (d.h + H) / 2, B.Z1 + T / 2, d.w, H - d.h, T, STONE);
+  add(ox - 6, 2.4, B.Z1 + T + 0.03, 4, 2.2, 0.06, GLASSB); add(ox + 6, 2.4, B.Z1 + T + 0.03, 4, 2.2, 0.06, GLASSB);   // des vitrines
+  slab(ox, H + 0.3, (B.Z0 + B.Z1) / 2, W + 1.2, B.Z1 - B.Z0 + 1.2, STONE, 0.6);         // le toit
+  [-8, -4.5, 4.5, 8].forEach(x => pillar(ox + x, B.Z1 + 1.0, 0.7, H, 0.7, MARBLE));      // les colonnes devant
+  slab(ox, H + 0.9, B.Z1 + 1.0, W, 2.0, STONE, 0.6);
+  slab(ox, 0.36, B.Z1 + 0.9, 6, 1.4, MARBLE, 0.18);                                     // la marche devant la porte
+  // le hall : un tapis, des colonnes, des bancs, des plantes, deux tables pour remplir les papiers
+  slab(ox, F + 0.02, (B.Z1 + B.counterZ) / 2 + 0.5, 4, B.Z1 - B.counterZ - 1, RUG, 0.04);
+  [[-5, 5.5], [5, 5.5]].forEach(([x, z]) => pillar(ox + x, oz + z, 0.8, H, 0.8, MARBLE));
+  [[-9.7, 5.5], [9.7, 6.8]].forEach(([x, z]) => { add(ox + x, F + 0.25, oz + z, 0.7, 0.5, 2.6, WOOD); add(ox + x + Math.sign(x) * 0.3, F + 0.7, oz + z, 0.12, 0.6, 2.6, WOOD); });
+  [[-9.9, 8.9], [9.9, 8.9], [-9.9, 2.2], [9.9, 4.1]].forEach(([x, z]) => { add(ox + x, F + 0.3, oz + z, 0.6, 0.6, 0.6, POT); add(ox + x, F + 1.1, oz + z, 0.9, 1.0, 0.9, GREEN); });
+  [-3, 3].forEach(x => { add(ox + x, F + 0.5, oz + 3.6, 1.6, 0.08, 0.7, MARBLE); add(ox + x, F + 0.23, oz + 3.6, 0.2, 0.46, 0.2, DARK); });
+  // le comptoir des caissiers ; la porte du personnel au bout (à l'est)
+  const cx0 = B.X0, cx1 = B.counterX1, cw = cx1 - cx0, cm = (cx0 + cx1) / 2;
+  add(cm, F + 0.55, B.counterZ, cw, 1.1, 0.8, WOOD);
+  slab(cm, F + 1.15, B.counterZ, cw, 0.95, MARBLE, 0.1);
+  add(cx1 + 0.15, F + 1.6, B.counterZ, 0.3, 3.2, 0.8, WOOD);                             // le montant de la porte du personnel
+  B.tellers.forEach(([x, z]) => add(x, F + 0.4, z - 0.5, 0.5, 0.8, 0.5, LEATHER));      // les chaises des caissiers
+  slab(ox, F + 0.02, B.counterZ - 2.1, W, 2.4, CARPET, 0.04);
+  // la cloison du fond (avec sa porte) et le mur du bureau (avec sa porte)
   const g0 = B.gapX - B.gapW / 2, g1 = B.gapX + B.gapW / 2;
-  add((B.X0 + g0) / 2, B.H / 2, B.wallZ, g0 - B.X0, B.H, 0.3, STONE);
-  add((g1 + B.X1) / 2, B.H / 2, B.wallZ, B.X1 - g1, B.H, 0.3, STONE);
-  add(B.gapX, (2.6 + B.H) / 2, B.wallZ, B.gapW, B.H - 2.6, 0.3, STONE);
-  // le coffre, et des caisses pour se cacher
+  add((B.X0 + g0) / 2, H / 2, B.wallZ, g0 - B.X0, H, 0.3, STONE);
+  add((g1 + B.X1) / 2, H / 2, B.wallZ, B.X1 - g1, H, 0.3, STONE);
+  add(B.gapX, (2.6 + H) / 2, B.wallZ, B.gapW, H - 2.6, 0.3, STONE);
+  const od0 = B.officeDoorZ - B.officeDoorW / 2, od1 = B.officeDoorZ + B.officeDoorW / 2;
+  add(B.officeX, H / 2, (B.wallZ + od1) / 2, 0.3, H, B.wallZ - od1, STONE);
+  add(B.officeX, H / 2, (od0 + B.Z0) / 2, 0.3, H, od0 - B.Z0, STONE);
+  add(B.officeX, (2.6 + H) / 2, B.officeDoorZ, 0.3, H - 2.6, B.officeDoorW, STONE);
+  // le bureau du directeur : un tapis, une table, l'ordinateur, une chaise, des armoires
+  slab((B.X0 + B.officeX) / 2, F + 0.02, (B.wallZ + B.Z0) / 2, B.officeX - B.X0 - 0.4, B.wallZ - B.Z0 - 0.4, CARPET, 0.04);
+  add(ox - 8.5, F + 0.78, oz - 9.5, 2.4, 0.06, 0.9, WOOD); add(ox - 9.5, F + 0.38, oz - 9.5, 0.1, 0.76, 0.8, WOOD); add(ox - 7.5, F + 0.38, oz - 9.5, 0.1, 0.76, 0.8, WOOD);
+  add(B.computer.x, F + 1.05, B.computer.z - 0.1, 0.7, 0.45, 0.06, DARK); add(B.computer.x, F + 0.88, B.computer.z, 0.1, 0.18, 0.1, DARK);
+  add(ox - 8.5, F + 0.4, oz - 8.5, 0.6, 0.8, 0.6, LEATHER);
+  [-3.8, -5].forEach(z => add(B.X0 + 0.35, F + 1, oz + z, 0.6, 2, 1.1, STEEL));
+  // la salle des coffres : le coffre-fort, des casiers (coffres individuels) au mur, des caisses pour se cacher
   const v = B.vault;
-  add(v.x, B.F + v.h / 2, v.z, v.w, v.h, v.d, STEEL);
-  pillar(ox - 5, B.Z0 + 1, 1.1, B.F + 1.1, 1.1, WOOD); pillar(ox - 5, B.Z0 + 1, 0.8, B.F + 1.9, 0.8, WOOD); pillar(ox + 4.5, B.Z0 + 1, 1.6, B.F + 0.9, 1.1, WOOD);
+  add(v.x, F + v.h / 2, v.z, v.w, v.h, v.d, STEEL);
+  add(v.x, F + v.h + 0.15, v.z, v.w + 0.4, 0.3, v.d + 0.2, DARK);
+  add(ox - 2, F + 1.3, B.Z0 + 0.3, 3, 2.6, 0.5, STEEL); add(ox + 7.25, F + 1.3, B.Z0 + 0.3, 5.5, 2.6, 0.5, STEEL);
+  pillar(ox + 6, oz - 8.9, 1.2, F + 1.2, 1.2, WOOD); pillar(ox + 6, oz - 8.9, 0.9, F + 2.1, 0.9, WOOD);
+  pillar(ox - 2, oz - 9.2, 1.1, F + 1.1, 1.1, WOOD);
+  pillar(ox + 4.6, oz - 4.2, 1.3, F + 1.3, 1.0, WOOD);
   // l'armurerie : un auvent sur 4 poteaux, une longue table
   const A = ARMORY;
   slab(A.x, 0.2, A.z, 20, 20, MARBLE, 0.04);
   [[-9, -4], [9, -4], [-9, 3], [9, 3]].forEach(([a, b]) => pillar(A.x + a, A.z + b, 0.4, 3.6, 0.4, WOOD));
   slab(A.x, 3.8, A.z - 0.5, 19, 8.5, RUG, 0.3);
   add(A.x, A.top / 2, A.z - 2, 17, A.top, 1.2, WOOD);
-  add(A.x, 0.9, A.z - 3.8, 18, 1.8, 0.3, WOOD);                                          // le panneau du fond
+  add(A.x, 0.9, A.z - 3.8, 18, 1.8, 0.3, WOOD);
   slab(A.x, 3.98, A.z + 3.6, 19, 0.3, GOLD, 0.1);
 }
-
