@@ -417,6 +417,179 @@ export const MAP6 = { x: -320, z: 320, size: Math.round(40 * K) };
   fence(ox, oz, R, 16);
 }
 
+// ================= MAP 7 : « LE MONDE OUVERT » (mode Monde ouvert, loin au nord) =================
+// Une ville en damier (rues de 8 m, trottoirs, immeubles à grimper par les corniches de chaque étage, un parc),
+// et à l'est une petite campagne : un chemin de terre, une ferme, une grange, des champs, un pré, un étang, des collines.
+export const MAP7 = { x: 0, z: -700, size: 180 };
+export const WORLD_SPAWN = [MAP7.x + 15, 0.25, MAP7.z + 12];   // dans le parc
+{
+  const ox = MAP7.x, oz = MAP7.z;
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const GRASS = ['#5f9e4a', '#4f8a3d'], ASPHALT = ['#3b3e44', '#34373c'], SIDEWALK = ['#c9c6bf', '#b5b2ab'],
+    YELLOW = ['#e8c547', '#d1ae35'], WHITE = ['#eeeeea', '#d9d9d4'], GLASS = ['#6f97bd', '#5a7fa3'],
+    DIRT = ['#8a6a45', '#77593a'], FIELD = ['#7a5534', '#664529'], CROP = ['#9cbf3b', '#86a82f'],
+    WATER = ['#3d7fc4', '#336dab'], SAND = ['#d8c08a', '#c4ab76'], POLE = ['#4b5056', '#3f4449'],
+    LAMP = ['#fff3b0', '#ecdc93'], HAY = ['#e2c25a', '#cbab48'], ROOF = ['#8a3b2e', '#733026'], RED = ['#b23a30', '#962f27'],
+    FENCE_W = ['#a07850', '#8a6641'], LEAF = ['#3f8f3a', '#33772f'], LEAF2 = ['#58a83f', '#488f33'], TRUNK = ['#7a5232', '#634127'];
+  const FACADES = [['#d9c7a7', '#c4b291'], ['#b9806a', '#a06c58'], ['#9aa5b1', '#86919c'], ['#e0d6c8', '#cbc1b3'],
+    ['#7d8a96', '#6c7884'], ['#c98f5d', '#b17b4d'], ['#a3b59a', '#8fa086']];
+  const CARS = [['#d6402f', '#b8362a'], ['#2f74d6', '#2862b6'], ['#f2c230', '#d6ab28'], ['#e8e8e8', '#cfcfcf'], ['#2b8a3e', '#22702f']];
+
+  // le sol : de l'herbe partout (la ville + la campagne à l'est)
+  add(ox + 55, -0.5, oz, 270, 1, 160, GRASS);
+  // la ville : 5 rues dans chaque sens (tous les 30 m), le reste en trottoirs
+  const ROADS = [-60, -30, 0, 30, 60], RW = 8, HALF = 64;
+  slab(ox, 0.04, oz, 2 * HALF, 2 * HALF, ASPHALT, 0.08);
+  ROADS.forEach(c => {
+    slab(ox + c, 0.055, oz, 0.25, 2 * HALF, YELLOW, 0.03);       // la ligne du milieu
+    slab(ox, 0.056, oz + c, 2 * HALF, 0.25, YELLOW, 0.03);
+  });
+  // des passages piétons au carrefour central
+  for (let k = -3; k <= 3; k++) { slab(ox + k * 1.1, 0.06, oz - 5.2, 0.55, 2.2, WHITE, 0.03); slab(ox + 5.2, 0.06, oz + k * 1.1, 2.2, 0.55, WHITE, 0.03); }
+
+  // un immeuble : le corps, les vitres (2 blocs à peine plus larges), une corniche à chaque étage (on grimpe avec)
+  const building = (x, z, w, d, h, c) => {
+    pillar(x, z, w, h, d, c);
+    const floors = Math.max(1, Math.round(h / 3.2)), fh = h / floors;
+    if (h > 4) { add(x, h / 2 + 0.3, z, w + 0.08, h - 2.2, d - 1.2, GLASS); add(x, h / 2 + 0.3, z, w - 1.2, h - 2.2, d + 0.08, GLASS); }
+    for (let f = 1; f < floors; f++) add(x, f * fh, z, w + 0.5, 0.25, d + 0.5, c);
+    add(x, h + 0.25, z, w + 0.3, 0.5, d + 0.3, c);                // le rebord du toit
+    if (rnd() < 0.6) pillar(x + (rnd() - 0.5) * w * 0.4, z + (rnd() - 0.5) * d * 0.4, 1.6, h + 1.3, 1.2, POLE);   // une clim sur le toit
+  };
+  const tree = (x, z, h = 3.5, base = 0) => {
+    add(x, base + h / 2, z, 0.45, h, 0.45, TRUNK);
+    add(x, base + h + 0.6, z, 2.6, 1.6, 2.6, LEAF);
+    add(x, base + h + 1.8, z, 1.6, 1.1, 1.6, LEAF2);
+  };
+  const car = (x, z, alongX) => {
+    const c = pick(CARS);
+    add(x, 0.6, z, alongX ? 4 : 1.8, 0.8, alongX ? 1.8 : 4, c);
+    add(x, 1.3, z, alongX ? 2.2 : 1.6, 0.6, alongX ? 1.6 : 2.2, GLASS);
+  };
+
+  // les pâtés de maisons : 16 carrés de 22 m (le trottoir), entre les rues
+  const CELLS = [-45, -15, 15, 45];
+  CELLS.forEach(cx => CELLS.forEach(cz => {
+    const x = ox + cx, z = oz + cz;
+    if (cx === 15 && cz === 15) {                                 // le parc (on arrive ici)
+      slab(x, 0.2, z, 22, 22, SIDEWALK, 0.18);
+      slab(x, 0.24, z, 19, 19, GRASS, 0.1);
+      // la fontaine au milieu
+      add(x, 0.55, z - 4.2, 5, 0.6, 0.5, SIDEWALK); add(x, 0.55, z + 0.2, 5, 0.6, 0.5, SIDEWALK);
+      add(x - 2.25, 0.55, z - 2, 0.5, 0.6, 4, SIDEWALK); add(x + 2.25, 0.55, z - 2, 0.5, 0.6, 4, SIDEWALK);
+      slab(x, 0.45, z - 2, 4, 3.9, WATER, 0.1);
+      pillar(x, z - 2, 0.6, 1.8, 0.6, SIDEWALK);
+      [[-7, -7], [7, -7], [-7, 6], [7, 7], [-3, 8], [8, 1]].forEach(([a, b]) => tree(x + a, z + b, 3 + rnd() * 2, 0.29));
+      [[-6, 0], [6, -2.5]].forEach(([a, b]) => { add(x + a, 0.55, z + b, 0.6, 0.12, 2.2, FENCE_W); add(x + a + 0.25, 0.85, z + b, 0.1, 0.5, 2.2, FENCE_W); });
+      return;
+    }
+    slab(x, 0.18, z, 22, 22, SIDEWALK, 0.16);
+    const type = Math.abs(cx) === 15 && Math.abs(cz) === 15 ? 'tour' : pick(['tour', 'boutiques', 'boutiques', 'maisons', 'parking']);
+    if (type === 'tour') {
+      building(x, z, 13 + rnd() * 3, 13 + rnd() * 3, 22 + Math.floor(rnd() * 5) * 3.2, pick(FACADES));
+    } else if (type === 'boutiques') {
+      building(x - 4.8, z - 4.8, 9, 9, 6.4 + Math.floor(rnd() * 3) * 3.2, pick(FACADES));
+      building(x + 4.8, z - 4.8, 9, 9, 6.4 + Math.floor(rnd() * 3) * 3.2, pick(FACADES));
+      building(x, z + 4.8, 18.6, 9, 9.6 + Math.floor(rnd() * 4) * 3.2, pick(FACADES));
+    } else if (type === 'maisons') {
+      [[-5, -5], [5, -5], [-5, 5], [5, 5]].forEach(([a, b]) => {
+        const c = pick(FACADES);
+        pillar(x + a, z + b, 7, 3.2, 7, c);
+        slab(x + a, 3.6, z + b, 8, 8, ROOF, 0.4); slab(x + a, 4.1, z + b, 5.5, 5.5, ROOF, 0.5); slab(x + a, 4.6, z + b, 3, 3, ROOF, 0.5);   // le toit en marches
+      });
+      tree(x, z, 3, 0.2);
+    } else {                                                        // un parking avec des voitures
+      slab(x, 0.22, z, 20, 20, ASPHALT, 0.06);
+      for (let k = -3; k <= 3; k++) slab(x + k * 2.8, 0.26, z - 4, 0.15, 5, WHITE, 0.03);
+      for (let k = 0; k < 5; k++) if (rnd() < 0.75) car(x - 7 + k * 2.8 + 1.4, z - 4, false);
+      [-6, 1, 7].forEach(a => { if (rnd() < 0.8) car(x + a, z + 5, true); });
+    }
+  }));
+  // des voitures garées le long des rues et des lampadaires aux carrefours
+  for (let k = 0; k < 14; k++) {
+    const along = rnd() < 0.5, line = pick(ROADS), pos = (rnd() - 0.5) * 110;
+    if (Math.abs(((pos % 30) + 45) % 30 - 15) > 11) continue;     // pas au milieu d'un carrefour
+    if (along) car(ox + pos, oz + line + 2.4, true); else car(ox + line - 2.4, oz + pos, false);
+  }
+  ROADS.forEach(a => ROADS.forEach(b => {
+    if (rnd() < 0.35) return;
+    const x = ox + a + 4.6, z = oz + b + 4.6;
+    pillar(x, z, 0.22, 5.2, 0.22, POLE);
+    add(x - 0.6, 5.1, z - 0.6, 1.4, 0.15, 0.15, POLE);
+    add(x - 1.2, 4.95, z - 0.6, 0.5, 0.2, 0.4, LAMP);
+  }));
+
+  // ---------- la campagne (à l'est) ----------
+  const cx0 = ox + 64;
+  slab(cx0 + 50, 0.03, oz, 100, 4.5, DIRT, 0.06);                  // le chemin de terre, dans le prolongement de la rue du milieu
+  slab(cx0 + 62, 0.031, oz - 20, 4, 40, DIRT, 0.06);              // un chemin vers la ferme
+  // la ferme : une maison avec un toit en marches, et une grande grange rouge
+  {
+    const fx = cx0 + 62, fz = oz - 44;
+    pillar(fx - 8, fz, 9, 4, 7, FACADES[0]);
+    slab(fx - 8, 4.4, fz, 10, 8, ROOF, 0.4); slab(fx - 8, 5, fz, 7, 5.5, ROOF, 0.6); slab(fx - 8, 5.6, fz, 4, 3, ROOF, 0.6);
+    pillar(fx - 8, fz + 3.6, 1.2, 2.2, 0.2, TRUNK);                // la porte
+    // la grange : on peut entrer (grande porte) et monter au grenier
+    const bx = fx + 9, bz = fz, W = 12, D = 10, H = 6;
+    add(bx - W / 2, H / 2, bz, 0.4, H, D, RED); add(bx + W / 2, H / 2, bz, 0.4, H, D, RED);
+    add(bx, H / 2, bz - D / 2, W, H, 0.4, RED);
+    add(bx - 3.8, H / 2, bz + D / 2, 4.4, H, 0.4, RED); add(bx + 3.8, H / 2, bz + D / 2, 4.4, H, 0.4, RED); add(bx, 5, bz + D / 2, 3.2, 2, 0.4, RED);
+    slab(bx, H + 0.3, bz, W + 1, D + 1, ROOF, 0.6); slab(bx, H + 1, bz, W - 2, D + 1, ROOF, 0.8); slab(bx, H + 1.8, bz, W - 6, D + 1, ROOF, 0.8);
+    slab(bx - 2.5, 3.2, bz - 2, 6.6, 5.6, FENCE_W, 0.2);            // le grenier
+    [1, 2].forEach(i => pillar(bx + 1.6 + i * 0.9, bz - 3.2, 0.9, i * 1.05, 0.9, HAY));   // des bottes de foin pour y monter
+    pillar(bx + 4.4, bz - 3.2, 0.9, 3.15, 0.9, HAY);
+    // un silo
+    pillar(bx + W / 2 + 3, bz - 2, 3, 11, 3, SIDEWALK); slab(bx + W / 2 + 3, 11.5, bz - 2, 2, 2, ROOF, 0.6);
+  }
+  // les champs : des sillons de terre, et un champ de blé
+  {
+    const fz = oz + 26;
+    for (let r = 0; r < 9; r++) add(cx0 + 22 + r * 2.4, 0.2, fz, 1.2, 0.4, 26, FIELD);
+    for (let r = 0; r < 8; r++) add(cx0 + 52 + r * 2.4, 0.5, fz, 1.4, 1, 26, CROP);
+    add(cx0 + 36, 0.02, fz, 30, 0.04, 28, DIRT);
+  }
+  // le pré : une clôture en bois, des bottes de foin, un abri
+  {
+    const px = cx0 + 25, pz = oz - 30, W = 28, D = 20;
+    [0.5, 1].forEach(y => {
+      add(px, y, pz - D / 2, W, 0.12, 0.12, FENCE_W); add(px, y, pz + D / 2, W, 0.12, 0.12, FENCE_W);
+      add(px - W / 2, y, pz, 0.12, 0.12, D, FENCE_W); add(px + W / 2, y, pz - D / 4 - 1.5, 0.12, 0.12, D / 2 - 3, FENCE_W);   // (une barrière ouverte)
+    });
+    for (let k = 0; k <= 4; k++) { pillar(px - W / 2 + k * W / 4, pz - D / 2, 0.2, 1.3, 0.2, FENCE_W); pillar(px - W / 2 + k * W / 4, pz + D / 2, 0.2, 1.3, 0.2, FENCE_W); }
+    [[-8, -4], [-5, 3], [4, -5], [6, 4]].forEach(([a, b]) => pillar(px + a, pz + b, 1.2, 1.1, 1.6, HAY));
+    pillar(px + 9, pz + 6, 0.3, 2.6, 0.3, TRUNK); pillar(px + 13, pz + 6, 0.3, 2.6, 0.3, TRUNK); slab(px + 11, 2.8, pz + 7, 5, 4, ROOF, 0.2);
+  }
+  // un étang avec du sable autour
+  {
+    const wx = cx0 + 78, wz = oz + 30;
+    slab(wx, 0.05, wz, 18, 14, SAND, 0.1);
+    slab(wx, 0.07, wz, 14, 10, WATER, 0.1);
+    add(wx - 5, 0.35, wz - 7.8, 3, 0.1, 1, FENCE_W); pillar(wx - 5, wz - 7.4, 0.2, 0.3, 0.2, FENCE_W);   // un petit ponton
+  }
+  // des collines (en marches) et un moulin tout au bout
+  {
+    const hill = (x, z, R, n) => { for (let i = 0; i < n; i++) slab(x, (i + 1) * 0.9, z, R * 2 * (1 - i / n), R * 1.6 * (1 - i / n), GRASS, 0.9); };
+    hill(cx0 + 92, oz - 52, 16, 5); hill(cx0 + 70, oz + 58, 12, 4); hill(cx0 + 98, oz + 2, 7, 3);
+    const mx = cx0 + 92, mz = oz - 52, top = 4.5;
+    pillar(mx, mz, 3, top + 9, 3, SIDEWALK); slab(mx, top + 9.6, mz, 3.6, 3.6, ROOF, 0.6);
+    add(mx, top + 7, mz + 1.7, 0.6, 12, 0.2, FENCE_W); add(mx, top + 7, mz + 1.7, 12, 0.6, 0.2, FENCE_W);   // les ailes
+  }
+  // des arbres un peu partout dans la campagne (pas sur les chemins ni dans les champs)
+  for (let k = 0; k < 60; k++) {
+    const x = cx0 + 4 + rnd() * 120, z = oz + (rnd() - 0.5) * 150;
+    if (Math.abs(z - oz) < 4 || (x > cx0 + 18 && x < cx0 + 72 && z > oz + 10 && z < oz + 42) || (x > cx0 + 8 && x < cx0 + 84 && z < oz - 18 && z > oz - 52)
+      || (x > cx0 + 66 && x < cx0 + 90 && z > oz + 20 && z < oz + 40) || (x > cx0 + 58 && x < cx0 + 66 && z < oz)) continue;
+    tree(x, z, 3 + rnd() * 3);
+  }
+  // les bords : des murs invisibles (et un plafond très haut)
+  const X0 = ox - HALF - 4, X1 = ox + 190, Z0 = oz - 78, Z1 = oz + 78, TOP = 60;
+  INVISIBLE.push([(X0 + X1) / 2, TOP / 2, Z0, X1 - X0, TOP + 2, 1], [(X0 + X1) / 2, TOP / 2, Z1, X1 - X0, TOP + 2, 1]);
+  INVISIBLE.push([X0, TOP / 2, oz, 1, TOP + 2, Z1 - Z0], [X1, TOP / 2, oz, 1, TOP + 2, Z1 - Z0]);
+  INVISIBLE.push([(X0 + X1) / 2, TOP + 0.5, oz, X1 - X0, 1, Z1 - Z0]);
+}
+
 // ---------- Les portails : on y entre avec la tête → on arrive à « to » ----------
 // x, z = centre du portail ; w = largeur ; h = hauteur ; il est tourné vers le sud (+z)
 export const PORTALS = [
@@ -424,6 +597,8 @@ export const PORTALS = [
   { x: MAP2.x, z: MAP2.z + 11.2, w: 2, h: 2.6, to: [4, 0, 2.6], label: 'LOBBY', color: '#7048e8' },
   { x: -9, z: 2, w: 2, h: 2.6, to: [MAP3.x, 0, MAP3.z + 14.5], label: 'LA FORET', color: '#2f9e44' },
   { x: MAP3.x, z: MAP3.z + 17.2, w: 2, h: 2.6, to: [-9, 0, -0.4], label: 'LOBBY', color: '#7048e8' },
+  { x: -5.5, z: 4.2, w: 2, h: 2.6, to: [WORLD_SPAWN[0], WORLD_SPAWN[1], WORLD_SPAWN[2] + 2], label: 'MONDE OUVERT', color: '#1c7ed6' },
+  { x: WORLD_SPAWN[0], z: WORLD_SPAWN[2] + 7, w: 2, h: 2.6, to: [-5.5, 0, 2.6], label: 'LOBBY', color: '#7048e8' },
   { x: MAP4.x, z: MAP4.z + 8.6, w: 2, h: 2.6, to: [-1.95, 0, -0.6], label: 'LOBBY', color: '#7048e8' },   // retour au clavier
 ];
 // les cadres des portails ne font pas partie de la carte fixe : ils disparaissent en Be the monster
