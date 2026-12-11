@@ -486,6 +486,7 @@ export const WORLD_SPAWN = [MAP7.x + 15, 0.25, MAP7.z + 12];   // dans le parc
       return;
     }
     slab(x, 0.18, z, 22, 22, SIDEWALK, 0.16);
+    if (cz === -15 && Math.abs(cx) === 15) return;              // la banque et l'armurerie (plus bas)
     const type = Math.abs(cx) === 15 && Math.abs(cz) === 15 ? 'tour' : pick(['tour', 'boutiques', 'boutiques', 'maisons', 'parking']);
     if (type === 'tour') {
       building(x, z, 13 + rnd() * 3, 13 + rnd() * 3, 22 + Math.floor(rnd() * 5) * 3.2, pick(FACADES));
@@ -636,3 +637,71 @@ add(SKIN_DESK.x, SKIN_DESK.top / 2, SKIN_DESK.z, SKIN_DESK.width, SKIN_DESK.top,
 export function solidOf([cx, cy, cz, sx, sy, sz], V3) {
   return { min: new V3(cx - sx / 2, cy - sy / 2, cz - sz / 2), max: new V3(cx + sx / 2, cy + sy / 2, cz + sz / 2) };
 }
+
+// ---------- La BANQUE (pâté au nord-ouest du carrefour central) et l'ARMURERIE (pâté au nord-est) ----------
+// Banque : on entre par la porte (au sud). Le hall est public ; derrière le comptoir c'est INTERDIT (gardes et caméras).
+// Au fond, derrière une cloison avec une petite porte, il y a le coffre.
+export const BANK = (() => {
+  const ox = MAP7.x - 15, oz = MAP7.z - 15;                    // le centre du pâté
+  const X0 = ox - 9, X1 = ox + 9, Z0 = oz - 9, Z1 = oz + 8, H = 6, F = 0.2;   // les murs ; F = le dessus du sol
+  return {
+    X0, X1, Z0, Z1, H, F, door: { x: ox, w: 3, h: 3 },
+    counterZ: oz - 0.5, wallZ: oz - 3, gapX: ox + 7, gapW: 1.4,   // le comptoir, la cloison et sa petite porte
+    forbidZ: oz - 0.1,                                           // derrière cette ligne (vers le nord) : interdit
+    vault: { x: ox, z: Z0 + 1.1, w: 3, h: 2.6, d: 1.6 },         // le coffre (sa porte regarde le sud)
+    teller: { x: ox, z: oz - 1.9, yaw: 0 },                      // la guichetière, derrière le comptoir
+    guards: [
+      { x: X0 + 2.5, z: Z1 - 2, yaw: Math.PI * 0.75, sweep: 1 },                          // dans le hall, près de la porte
+      { x: ox + 5.5, z: oz - 5, yaw: -Math.PI / 2, path: [[ox + 5.5, oz - 5], [ox - 6.5, oz - 5]] },   // il fait des allers-retours au fond
+      { x: X0 + 2, z: Z0 + 2.2, yaw: Math.PI * 0.6, sweep: 1 },                           // à côté du coffre
+    ],
+    cams: [
+      { p: [X0 + 0.4, 5.2, Z1 - 0.4], at: [ox, 1, oz + 2] },        // le hall et la porte
+      { p: [ox - 4, 5, oz - 2.7], at: [ox, 1, oz + 3.5] },          // au-dessus du comptoir : voit qui l'enjambe
+      { p: [X1 - 0.4, 5, oz - 3.4], at: [ox - 2, 1, Z0 + 1.5] },    // la salle du coffre
+    ],
+  };
+})();
+export const ARMORY = (() => {
+  const ox = MAP7.x + 15, oz = MAP7.z - 15;
+  const kinds = ['pistolet', 'pistolet', 'uzi', 'uzi', 'mitraillette', 'mitraillette', 'pompe', 'pompe', 'rpg'];
+  return { x: ox, z: oz, top: 1.0, spots: kinds.map((k, i) => ({ kind: k, x: ox - 7.2 + i * 1.8, z: oz - 2 })) };
+})();
+{
+  const B = BANK, STONE = ['#e6e0d2', '#d2cbbb'], MARBLE = ['#efe9dd', '#dcd5c7'], WOOD = ['#6b4429', '#583720'], STEEL = ['#8d949b', '#7a8188'],
+    GOLD = ['#e0b84a', '#c49d36'], RUG = ['#8f2d2d', '#762424'];
+  const ox = (B.X0 + B.X1) / 2, W = B.X1 - B.X0, T = 0.4;
+  slab(ox, B.F, (B.Z0 + B.Z1) / 2, W, B.Z1 - B.Z0, MARBLE, 0.1);                       // le sol
+  add(B.X0 - T / 2, B.H / 2, (B.Z0 + B.Z1) / 2, T, B.H, B.Z1 - B.Z0 + 2 * T, STONE);     // les murs
+  add(B.X1 + T / 2, B.H / 2, (B.Z0 + B.Z1) / 2, T, B.H, B.Z1 - B.Z0 + 2 * T, STONE);
+  add(ox, B.H / 2, B.Z0 - T / 2, W, B.H, T, STONE);
+  const d = B.door, dx0 = d.x - d.w / 2, dx1 = d.x + d.w / 2;                            // la façade avec la porte
+  add((B.X0 + dx0) / 2, B.H / 2, B.Z1 + T / 2, dx0 - B.X0, B.H, T, STONE);
+  add((dx1 + B.X1) / 2, B.H / 2, B.Z1 + T / 2, B.X1 - dx1, B.H, T, STONE);
+  add(d.x, (d.h + B.H) / 2, B.Z1 + T / 2, d.w, B.H - d.h, T, STONE);
+  slab(ox, B.H + 0.3, (B.Z0 + B.Z1) / 2, W + 1.2, B.Z1 - B.Z0 + 1.2, STONE, 0.6);         // le toit
+  [-7, -4, 4, 7].forEach(x => pillar(ox + x, B.Z1 + 1.1, 0.7, B.H, 0.7, MARBLE));        // des colonnes devant
+  slab(ox, B.H + 0.9, B.Z1 + 1.1, W, 2.2, STONE, 0.6);
+  slab(d.x, B.F + 0.02, B.Z1 - 2.5, 2, 4, RUG, 0.04);                                    // un tapis
+  // le comptoir (on peut l'enjamber… mais derrière, c'est interdit)
+  add(ox, B.F + 0.55, B.counterZ, W, 1.1, 0.8, WOOD);
+  slab(ox, B.F + 1.15, B.counterZ, W, 0.9, MARBLE, 0.1);
+  // la cloison du fond avec une petite porte (à l'est)
+  const g0 = B.gapX - B.gapW / 2, g1 = B.gapX + B.gapW / 2;
+  add((B.X0 + g0) / 2, B.H / 2, B.wallZ, g0 - B.X0, B.H, 0.3, STONE);
+  add((g1 + B.X1) / 2, B.H / 2, B.wallZ, B.X1 - g1, B.H, 0.3, STONE);
+  add(B.gapX, (2.6 + B.H) / 2, B.wallZ, B.gapW, B.H - 2.6, 0.3, STONE);
+  // le coffre, et des caisses pour se cacher
+  const v = B.vault;
+  add(v.x, B.F + v.h / 2, v.z, v.w, v.h, v.d, STEEL);
+  pillar(ox - 5, B.Z0 + 1, 1.1, B.F + 1.1, 1.1, WOOD); pillar(ox - 5, B.Z0 + 1, 0.8, B.F + 1.9, 0.8, WOOD); pillar(ox + 4.5, B.Z0 + 1, 1.6, B.F + 0.9, 1.1, WOOD);
+  // l'armurerie : un auvent sur 4 poteaux, une longue table
+  const A = ARMORY;
+  slab(A.x, 0.2, A.z, 20, 20, MARBLE, 0.04);
+  [[-9, -4], [9, -4], [-9, 3], [9, 3]].forEach(([a, b]) => pillar(A.x + a, A.z + b, 0.4, 3.6, 0.4, WOOD));
+  slab(A.x, 3.8, A.z - 0.5, 19, 8.5, RUG, 0.3);
+  add(A.x, A.top / 2, A.z - 2, 17, A.top, 1.2, WOOD);
+  add(A.x, 0.9, A.z - 3.8, 18, 1.8, 0.3, WOOD);                                          // le panneau du fond
+  slab(A.x, 3.98, A.z + 3.6, 19, 0.3, GOLD, 0.1);
+}
+

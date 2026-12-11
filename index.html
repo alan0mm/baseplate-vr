@@ -31,7 +31,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG, deepestIn } from './physics.js?v=33';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, SKIN_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, MAP7, WORLD_SPAWN, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=40'; // la carte, le mannequin, l'ordinateur, les portails
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, SKIN_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, MAP7, WORLD_SPAWN, BANK, ARMORY, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=41'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=28';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
@@ -2056,7 +2056,7 @@ function tryGrab(i) {
     }
   }
   let best = null, bestD = HAND_RADIUS * playerSize + GRAB_REACH + extra;
-  for (const e of things) { if (e === things[0] && dummyRoot && !dummyRoot.visible) continue; const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
+  for (const e of things) { if (e.weapon || (e === things[0] && dummyRoot && !dummyRoot.visible)) continue; const d = e.prop.distanceTo(hp); if (d <= bestD) { best = { e }; bestD = d; } }
   if (dummyRoot) {
     dummyRoot.updateMatrixWorld(true);
     // un bras ne s'attrape que si l'autre main tient déjà le corps ; sinon, toucher le bras attrape le corps
@@ -2485,6 +2485,7 @@ function updateDeath() {
         phys.respawn(); blackout.userData.respawned = true;
         // Be the monster : les morts attendent au Camp… sauf dans LA HORDE, où ils reviennent dans la map en monstre
         if (revivePos && TAG.phase === 'play') { teleportTo(revivePos); }       // un healer m'a ranimé
+        else if (worldDied) { worldDied = false; teleportTo(WORLD_SPAWN); }       // mort en monde ouvert : retour au parc
         else if (TAG.mode === 'monster' && net.online()) {
           if (TAG.phase === 'play' && iAmMonster() && inRound()) { applyMyLook('big'); teleportTo(randomSpot(TAG.map)); }
           else teleportTo(antreSpot());
@@ -2558,10 +2559,10 @@ function updateHeads() {
   const c = renderer.xr.getController(i);
   c.addEventListener('connected', e => { inputSources[i] = e.data; });
   c.addEventListener('disconnected', () => { inputSources[i] = null; });
-  c.addEventListener('selectstart', () => { if (toolHand === i) useTool(i); else tryGrab(i); });
-  c.addEventListener('squeezestart', () => takeTool(i));
-  c.addEventListener('squeezeend', () => { if (toolHand === i) toolHand = -1; });
-  c.addEventListener('selectend', () => releaseGrab(i));
+  c.addEventListener('selectstart', () => { if (heldWeapon(i)) return; if (toolHand === i) useTool(i); else tryGrab(i); });   // une arme en main : la gâchette tire
+  c.addEventListener('squeezestart', () => { if (worldOn() && gripGrab(i)) return; takeTool(i); });   // le grip prend une arme
+  c.addEventListener('squeezeend', () => { if (heldWeapon(i)) releaseGrab(i); if (toolHand === i) toolHand = -1; });
+  c.addEventListener('selectend', () => { if (!heldWeapon(i)) releaseGrab(i); });
 });
 
 // ---------- Multijoueur : les autres gorilles, le mannequin et les bras partagés ----------
@@ -2630,6 +2631,19 @@ function allowMsg(m, from) {
     case 'shot': return isNums(m.o, 3) && isNums(m.d, 3) && (m.hit === null || typeof m.hit === 'string') && mayShoot(from);
     case 'revive': case 'loot': case 'heal': return typeof m.v === 'string';
     case 'escape': case 'eaten': case 'tagreq': case 'died': case 'mvote': return true;
+    // monde ouvert : les armes, le coup de poing, la banque
+    case 'wshot': {
+      if (TAG.mode !== 'monde' || !Object.hasOwn(WEAPONS, m.w) || !isNums(m.o, 3) || !isNums(m.d, 3) || !Array.isArray(m.hits) || m.hits.length > 8) return false;
+      const W = WEAPONS[m.w], r = remotes.get(from), now = performance.now();
+      if (!r || r.head.distanceTo(V(m.o)) > 3 || now - (r.shotAt ?? -1e9) < W.wait * 0.6) return false;
+      r.shotAt = now;
+      return m.hits.every(h => Array.isArray(h) && typeof h[0] === 'string' && Number.isFinite(h[1]) && h[1] > 0 && h[1] <= W.dmg * W.pellets);
+    }
+    case 'rocket': { const r = remotes.get(from); return TAG.mode === 'monde' && isNums(m.o, 3) && isNums(m.p, 3) && !!r && r.head.distanceTo(V(m.o)) < 3; }
+    case 'ko': { const r = remotes.get(from); if (TAG.mode !== 'monde' || typeof m.v !== 'string' || !r) return false;
+      const t = m.v === net.myId ? myHead() : /^g\d$/.test(m.v) ? guardHead(BC.g[+m.v[1]] || [1e9, 1e9]) : remotes.get(m.v)?.head;
+      return !!t && t.distanceTo(r.head) < 2.5; }
+    case 'wdead': case 'crack': return TAG.mode === 'monde';
     default: return false;
   }
 }
@@ -2824,7 +2838,26 @@ function onNet(m) {
     if (net.isHost) return;
     if (publicN) joinPublic(publicN + 1);                      // salle publique pleine : on essaie la suivante
     else { net.leave(); toast('SALLE PLEINE (' + MAX_PLAYERS + ' JOUEURS MAX)', '#ff6b6b', 3000); drawScreen(); }
-  } else if (m.t === 'tagst') {
+  } else if (m.t === 'wshot') {                    // quelqu'un tire
+    if (!isNums(m.o, 3) || !isNums(m.d, 3)) return;
+    const o = V(m.o), d = V(m.d).normalize();
+    weaponFx(o, [[d, wallDist(o, d, GUN_RANGE2)]], m.w);
+    for (const [id, n] of Array.isArray(m.hits) ? m.hits : []) {
+      if (id === net.myId) takeHit(Math.min(150, +n || 0), from);
+      else if (isBoss() && /^[gc]\d$/.test(id)) bankHit(id, Math.min(150, +n || 0), from);
+    }
+  } else if (m.t === 'rocket') {
+    if (isNums(m.o, 3) && isNums(m.p, 3)) launchRocket(V(m.o), V(m.p), from);
+  } else if (m.t === 'ko') {                       // un coup de poing
+    if (m.v === net.myId) knockedOut();
+    else if (isBoss() && /^g\d$/.test(m.v)) bankKO(m.v, from);
+    const t = remotes.get(m.v)?.head; if (t) punchSound(t);
+  } else if (m.t === 'wdead') { if (isBoss()) bankPlayerDied(from); }
+  else if (m.t === 'crack') { if (isBoss()) bankCrack(from); }
+  else if (m.t === 'bank') { if (!net.isHost) applyBank(m); }
+  else if (m.t === 'bankev' || m.t === 'cash') bankEvent(m);
+  else if (m.t === 'gshot') { if (isNums(m.o, 3) && isNums(m.p, 3)) onGuardShot(m); }
+  else if (m.t === 'tagst') {
     if (!net.isHost) applyTagState(m);
   } else if (m.t === 'snap' || m.t === 'sync') {
     // en arrivant dans une salle, c'est l'état de la salle qui compte : les bras qu'elle a encore sont recollés
@@ -4397,7 +4430,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updateScream(); updateRoles(now, dt); updatePunch(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
+  updateShiftSize(); updateScream(); updateRoles(now, dt); updatePunch(now, dt); updateWeapons(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -5028,6 +5061,631 @@ else if (ROOM_PARAM && /^[0-9A-Za-z]{1,6}$/.test(ROOM_PARAM)) joinRoom(ROOM_PARA
 
 // ---------- Mode démo (?demo) : sans casque, les manettes bougent toutes seules ----------
 // et on regarde le gorille de l'extérieur, pour vérifier les bras sur PC.
+// ---------- LES ARMES (faites dans Blender : armes.glb) et LA BANQUE — mode Monde ouvert ----------
+// On prend une arme avec le GRIP (sur la table de l'armurerie), on tire avec la GACHETTE. Lâcher le grip = lâcher l'arme.
+// Chaque arme se recharge à sa façon, avec l'autre main :
+//   PISTOLET      : taper le bas de la crosse
+//   UZI           : A/X fait tomber le chargeur, puis l'autre main remet un chargeur sous la crosse
+//   MITRAILLETTE  : A/X fait tomber le chargeur, remettre le chargeur, puis taper le dessus (armer)
+//   FUSIL A POMPE : après chaque tir, tirer la pompe en arrière puis en avant ; une cartouche = toucher le dessous
+//   RPG           : prendre une roquette derrière son épaule, puis la mettre au bout du tube
+// Le GRIP sans arme = un poing : un coup rapide sur la tête de quelqu'un l'assomme (3 s ; un garde : 25 s).
+const WEAPONS = {
+  pistolet: { name: 'PISTOLET', node: 'Pistolet', mag: 12, dmg: 25, pellets: 1, auto: false, wait: 200, spread: 0.008, lie: 0.05,
+    grip: [-0.065, 0.025, 0], muzzle: [0.1, 0.09, 0], magPt: [-0.075, -0.05, 0], balls: [[0, 0.04, 0, 0.08]],
+    hint: 'TAPE LE BAS DE LA CROSSE' },
+  uzi: { name: 'UZI', node: 'Uzi', part: 'Uzi_Chargeur', mag: 25, dmg: 9, pellets: 1, auto: true, wait: 75, spread: 0.035, lie: 0.05,
+    grip: [0, -0.07, 0], muzzle: [0.2, 0.03, 0], magPt: [0, -0.21, 0], balls: [[0.03, 0, 0, 0.1]],
+    hint: 'A/X : CHARGEUR, PUIS REMETS-LE' },
+  mitraillette: { name: 'MITRAILLETTE', node: 'Mitraillette', part: 'Mitraillette_Chargeur', mag: 30, dmg: 13, pellets: 1, auto: true, wait: 95, spread: 0.018, lie: 0.06,
+    grip: [-0.035, -0.08, 0], muzzle: [0.44, 0.03, 0], magPt: [0.135, -0.19, 0], chargePt: [-0.05, 0.12, 0], balls: [[-0.2, 0, 0, 0.08], [0.2, 0, 0, 0.08]],
+    hint: 'A/X : CHARGEUR, REMETS-LE, TAPE LE DESSUS' },
+  pompe: { name: 'FUSIL A POMPE', node: 'Fusil_a_pompe', part: 'Pompe_Pompe', mag: 5, dmg: 12, pellets: 8, auto: false, wait: 350, spread: 0.085, lie: 0.05,
+    grip: [-0.08, -0.03, 0], muzzle: [0.76, 0.06, 0], pumpPt: [0.32, 0.03, 0], shellPt: [0.02, -0.06, 0], balls: [[-0.32, 0, 0, 0.07], [0.12, 0, 0, 0.07], [0.55, 0.03, 0, 0.06]],
+    hint: 'CARTOUCHE : TOUCHE LE DESSOUS' },
+  rpg: { name: 'RPG', node: 'RPG', part: 'RPG_Roquette', mag: 1, dmg: 140, pellets: 1, auto: false, wait: 900, splash: 4.5, lie: 0.08,
+    grip: [-0.06, -0.1, 0], muzzle: [0.9, 0, 0], loadPt: [0.62, 0, 0], balls: [[-0.4, 0, 0, 0.1], [0.1, 0, 0, 0.1], [0.6, 0, 0, 0.08]],
+    hint: 'ROQUETTE : DERRIERE TON EPAULE' },
+};
+const GUN_RANGE2 = 80, MY_HP = 100;
+const WQ = AIM_Q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(Y_AXIS, Math.PI / 2));   // l'arme dans la main : son +X part où pointe la main
+const LIE_Q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);   // posée à plat sur la table
+const VA = a => new THREE.Vector3(a[0], a[1], a[2]);
+let armesModel = null;
+const worldOn = () => net.online() ? TAG.mode === 'monde' : zoneOf(myHead()) === 'monde';
+const isBoss = () => net.online() ? net.isHost && TAG.mode === 'monde' : zoneOf(myHead()) === 'monde';   // celui qui décide (l'hôte)
+const weaponOf = id => { const e = findThing(id); return e && e.weapon ? e : null; };
+// un point de l'arme (dans son repère) → dans le monde
+const wPoint = (e, p) => VA(p).applyQuaternion(e.prop.quat).add(e.prop.pos);
+const wDir = e => new THREE.Vector3(1, 0, 0).applyQuaternion(e.prop.quat);
+
+new GLTFLoader().load('armes.glb?v=1', gl => {
+  armesModel = gl.scene;
+  armesModel.traverse(o => { if (o.isMesh) { o.castShadow = true; o.frustumCulled = true; } });
+  ARMORY.spots.forEach((s, k) => {
+    const W = WEAPONS[s.kind], src = armesModel.getObjectByName(W.node);
+    if (!src) return;
+    const root = src.clone(true);
+    root.position.set(0, 0, 0); root.quaternion.identity();
+    scene.add(root);
+    const home = [s.x, ARMORY.top + W.lie, s.z];
+    const prop = createProp(solids, home, 0, { ...PROP_CFG, RIGHTING: 0, LAY_FLAT: 4, BOUNCE: 0.15, BALLS: W.balls });
+    prop.quat.copy(LIE_Q);
+    const e = { id: 'w-' + k, prop, root, drop: 0, weapon: s.kind, home, ammo: W.mag, pumped: true, magOut: false, needCharge: false,
+      rest: true, restT: 0, freeSince: performance.now(), part: W.part ? root.getObjectByName(W.part) : null, touchWas: {} };
+    const step = prop.step;
+    prop.step = dt => { if (e.rest && !prop.held) return; step(dt); };   // posée et immobile : on ne la calcule pas
+    things.push(e);
+    placeThing(e);
+  });
+  buildBank();
+}, undefined, err => console.warn('armes.glb non chargé', err));
+
+// --- prendre / lâcher avec le grip
+function gripGrab(i) {
+  if (held[i] || deadUntil || myArmGone(i) || performance.now() < stunUntil) return false;
+  const hp = handMeshes[i].position;
+  let best = null, bestD = HAND_RADIUS * playerSize + 0.15;
+  for (const e of things) if (e.weapon) { const d = e.prop.distanceTo(hp); if (d < bestD) { best = e; bestD = d; } }
+  if (!best) return false;
+  const j = 1 - i;
+  if (held[j] && held[j].e === best) held[j] = null;
+  const W = WEAPONS[best.weapon];
+  held[i] = { type: 'prop', e: best, trail: [], q: WQ.clone(), pos: VA(W.grip).negate().applyQuaternion(WQ) };
+  best.prop.held = true; best.rest = false; best.freeSince = null;
+  remoteHolder.delete(best.id); best.net = null;
+  net.send({ t: 'grab', id: best.id });
+  try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.5, 60); } catch (e) { }
+  return true;
+}
+const heldWeapon = i => held[i] && held[i].type === 'prop' && held[i].e.weapon ? held[i].e : null;
+
+// --- tirer
+const trigWas = [false, false], ejectWas = [false, false];
+const trigger = i => !!(inputSources[i]?.gamepad?.buttons?.[0]?.pressed || window.trigOverride?.[i]);
+const ejectBtn = i => !!(inputSources[i]?.gamepad?.buttons?.[4]?.pressed || window.ejectOverride?.[i]);
+const gripDown = i => !!(inputSources[i]?.gamepad?.buttons?.[1]?.pressed || window.fistOverride?.[i]);
+// le premier joueur, garde ou caméra sur le rayon (o, d), s'il n'y a pas de mur avant
+function rayHit(o, d, max = GUN_RANGE2) {
+  let best = wallDist(o, d, max), who = null;
+  const tmp = new THREE.Vector3();
+  const test = (p, rad, id) => {
+    const t = tmp.copy(p).sub(o).dot(d);
+    if (t < 0 || t - rad > best) return;
+    if (tmp.copy(o).addScaledVector(d, t).distanceTo(p) <= rad) { best = Math.max(0, t - rad * 0.5); who = id; }
+  };
+  remotes.forEach((r, id) => {
+    if (r.rag || !r.av.root.visible) return;
+    const s = r.av.size || 1;
+    test(r.head, 0.2 * s, id); test(r.head.clone().add(new THREE.Vector3(0, -CFG.BODY_DROP * s, 0)), 0.28 * s, id);
+  });
+  BC.g.forEach((g, k) => { if (g[3] !== 2) { const h = guardHead(g); test(h, 0.22, 'g' + k); test(h.clone().add(new THREE.Vector3(0, -0.45, 0)), 0.3, 'g' + k); } });
+  BANK.cams.forEach((c, k) => { if (!BC.c[k]) test(VA(c.p), 0.25, 'c' + k); });
+  return { who, dist: best };
+}
+function fireWeapon(i, e, now) {
+  const W = WEAPONS[e.weapon];
+  if (e.ammo <= 0 || e.magOut || e.needCharge || (e.weapon === 'pompe' && !e.pumped)) { gunSound(null, true); e.nextShot = now + 250; buzz(0.15, 30); return; }
+  e.ammo--; e.nextShot = now + W.wait;
+  if (e.weapon === 'pompe') e.pumped = false;
+  const o = wPoint(e, W.muzzle), d = wDir(e);
+  try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(e.weapon === 'rpg' || e.weapon === 'pompe' ? 1 : 0.6, 70); } catch (x) { }
+  if (e.weapon === 'rpg') {
+    if (e.part) e.part.visible = false;
+    const p = o.clone().addScaledVector(d, rayHit(o, d, 120).dist);
+    net.send({ t: 'rocket', o: r3(o), p: r3(p) });
+    launchRocket(o, p, net.myId);
+    return;
+  }
+  const hits = new Map(), dirs = [];
+  for (let k = 0; k < W.pellets; k++) {
+    const dir = d.clone().add(new THREE.Vector3((Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2).multiplyScalar(W.spread)).normalize();
+    const res = rayHit(o, dir);
+    dirs.push([dir, res.dist]);
+    if (res.who) hits.set(res.who, (hits.get(res.who) || 0) + W.dmg);
+  }
+  weaponFx(o, dirs, e.weapon);
+  const list = [...hits].map(([id, n]) => [id, Math.round(n)]);
+  net.send({ t: 'wshot', w: e.weapon, o: r3(o), d: r3(d), hits: list });
+  if (isBoss()) list.forEach(([id, n]) => bankHit(id, n, net.myId));
+}
+function weaponFx(o, dirs, kind) {
+  gunSound(o, false);
+  if (kind === 'pompe') gunSound(o, false);
+  for (const [d, len] of dirs) {
+    const m = new THREE.Mesh(tracerGeo, new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, fog: false, depthWrite: false }));
+    m.position.copy(o); m.scale.set(kind === 'pompe' ? 0.5 : 1, kind === 'pompe' ? 0.5 : 1, Math.max(0.1, len)); m.lookAt(o.clone().add(d)); m.frustumCulled = false;
+    scene.add(m); tracers.push({ m, at: performance.now() });
+  }
+}
+// la roquette : elle vole jusqu'au point p, puis explose
+const rockets = [];
+const rocketGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.42, 10).rotateX(Math.PI / 2);
+const rocketMat = new THREE.MeshStandardMaterial({ color: 0x4a5a2a });
+function launchRocket(o, p, from) {
+  const m = new THREE.Mesh(rocketGeo, rocketMat);
+  m.position.copy(o); m.lookAt(p); scene.add(m);
+  rockets.push({ m, o: o.clone(), p: p.clone(), t: 0, T: Math.max(0.05, o.distanceTo(p) / 35), from });
+  whooshSound();
+}
+const booms = [];
+function explode(p, from) {
+  const W = WEAPONS.rpg;
+  boomSound(p);
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), new THREE.MeshBasicMaterial({ color: 0xff9a2e, transparent: true, opacity: 0.9, fog: false, depthWrite: false }));
+  m.position.copy(p); scene.add(m); booms.push({ m, at: performance.now() });
+  const me = myHead(), d = me.distanceTo(p);
+  if (d < W.splash) takeHit(Math.round(W.dmg * (1 - d / W.splash)), from);
+  if (isBoss()) {
+    BC.g.forEach((g, k) => { const dd = guardHead(g).distanceTo(p); if (dd < W.splash) bankHit('g' + k, Math.round(W.dmg * (1 - dd / W.splash)), from); });
+    BANK.cams.forEach((c, k) => { if (VA(c.p).distanceTo(p) < W.splash) bankHit('c' + k, 999, from); });
+  }
+}
+function boomSound(p) {
+  try {
+    const A = ac(), t = A.currentTime, vol = Math.max(0.15, 1.2 / (1 + p.distanceTo(myHead()) * 0.05));
+    const n = A.createBufferSource(), f = A.createBiquadFilter(), g = A.createGain();
+    n.buffer = getNoise(); n.loop = true; f.type = 'lowpass'; f.frequency.setValueAtTime(900, t); f.frequency.exponentialRampToValueAtTime(60, t + 1.6);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 1.8);
+    n.connect(f).connect(g).connect(A.destination); n.start(t); n.stop(t + 1.9);
+  } catch (x) { }
+}
+function clackSound(hi = 1) {
+  try {
+    const A = ac(), t = A.currentTime, o = A.createOscillator(), g = A.createGain();
+    o.type = 'square'; o.frequency.setValueAtTime(900 * hi, t); o.frequency.exponentialRampToValueAtTime(300 * hi, t + 0.05);
+    g.gain.setValueAtTime(0.18, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+    o.connect(g).connect(A.destination); o.start(t); o.stop(t + 0.08);
+  } catch (x) { }
+}
+
+// --- la vie (seulement en Monde ouvert) : 100 PV, ça remonte après 6 s sans blessure
+let worldDied = false, myHP = MY_HP, lastHurt = 0, koUntil = 0, wasDeadW = false;
+const hurtMesh = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 12), new THREE.MeshBasicMaterial({ color: 0xb00000, side: THREE.BackSide, transparent: true, opacity: 0, depthTest: false, depthWrite: false }));
+hurtMesh.renderOrder = 998; hurtMesh.frustumCulled = false; hurtMesh.visible = false;
+camera.add(hurtMesh);
+function takeHit(n, from) {
+  if (!worldOn() || deadUntil || !(n > 0)) return;
+  myHP -= n; lastHurt = performance.now();
+  hurtMesh.material.opacity = Math.min(0.55, 0.2 + n / 100);
+  buzz(Math.min(1, 0.3 + n / 60), 120);
+  if (myHP <= 0) dieWorld();
+}
+function dropAll() { [0, 1].forEach(i => { if (held[i]) releaseGrab(i); }); }
+function dieWorld() {
+  dropAll();
+  bloodBurst(myHead(), 60);
+  worldDied = true;
+  net.send({ t: 'wdead' });
+  if (isBoss()) bankPlayerDied(net.myId);
+  loseMyHead();
+}
+function knockedOut() {
+  if (deadUntil) return;
+  const now = performance.now();
+  dropAll();
+  koUntil = stunUntil = now + 3000;
+  buzz(1, 400);
+}
+
+// --- recharger (l'autre main touche un endroit de l'arme)
+function reloadStep(i, e, dt) {
+  const W = WEAPONS[e.weapon], j = 1 - i;
+  const free = !held[j] && !myArmGone(j);
+  const loc = free ? handMeshes[j].position.clone().sub(e.prop.pos).applyQuaternion(e.prop.quat.clone().invert()) : null;
+  const touch = (key, pt, r) => {                      // vrai une fois, quand la main arrive
+    const on = !!loc && loc.distanceTo(VA(pt)) < r;
+    const edge = on && !e.touchWas[key];
+    e.touchWas[key] = on;
+    return edge;
+  };
+  const ej = ejectBtn(i), ejEdge = ej && !ejectWas[i];
+  ejectWas[i] = ej;
+  if (e.weapon === 'pistolet') {
+    if (touch('mag', W.magPt, 0.1) && e.ammo < W.mag) { e.ammo = W.mag; clackSound(); }
+  } else if (e.weapon === 'uzi' || e.weapon === 'mitraillette') {
+    if (ejEdge && !e.magOut) { e.magOut = true; e.ammo = 0; if (e.part) { magFx(e); e.part.visible = false; } clackSound(0.7); }
+    if (e.magOut && touch('mag', W.magPt, 0.11)) { e.magOut = false; if (e.part) e.part.visible = true; clackSound(); if (e.weapon === 'uzi') e.ammo = W.mag; else e.needCharge = true; }
+    if (e.needCharge && touch('charge', W.chargePt, 0.1)) { e.needCharge = false; e.ammo = W.mag; clackSound(1.4); }
+  } else if (e.weapon === 'pompe') {
+    const near = !!loc && loc.distanceTo(VA(W.pumpPt).setX(loc.x)) < 0.09 && loc.x > 0.1 && loc.x < 0.55;
+    if (near) {
+      if (e.pumpGrab == null) e.pumpGrab = loc.x;
+      const off = THREE.MathUtils.clamp(e.pumpGrab - loc.x, 0, 0.12);
+      if (e.part) e.part.position.x = -off;
+      if (off > 0.08 && !e.pumpBack) { e.pumpBack = true; clackSound(0.6); }
+      if (e.pumpBack && off < 0.02) { e.pumpBack = false; if (e.ammo > 0) e.pumped = true; clackSound(1.2); }
+    } else { e.pumpGrab = null; if (e.part) e.part.position.x *= 0.7; }
+    if (touch('shell', W.shellPt, 0.075) && e.ammo < W.mag) { e.ammo++; clackSound(1.6); }
+  } else if (e.weapon === 'rpg') {
+    if (e.ammo === 0 && free && !e.rocketHand) {
+      const rel = handMeshes[j].position.clone().sub(myHead()).applyQuaternion(camera.quaternion.clone().invert());
+      if (rel.z > 0.02 && rel.y > -0.3) { e.rocketHand = new THREE.Mesh(rocketGeo, rocketMat); scene.add(e.rocketHand); buzz(0.4, 60); }
+    }
+    if (e.rocketHand) {
+      if (!free) { scene.remove(e.rocketHand); e.rocketHand = null; }
+      else {
+        e.rocketHand.position.copy(handMeshes[j].position); e.rocketHand.quaternion.copy(e.prop.quat).multiply(new THREE.Quaternion().setFromAxisAngle(Y_AXIS, Math.PI / 2));
+        if (loc.distanceTo(VA(W.loadPt)) < 0.16) { scene.remove(e.rocketHand); e.rocketHand = null; e.ammo = 1; if (e.part) e.part.visible = true; clackSound(0.8); }
+      }
+    }
+  }
+}
+// le chargeur vide tombe (juste pour faire joli)
+const fallers = [];
+function magFx(e) {
+  const m = e.part.clone(true);
+  e.part.getWorldPosition(m.position); e.part.getWorldQuaternion(m.quaternion);
+  scene.add(m); fallers.push({ m, v: new THREE.Vector3(0, -0.5, 0), at: performance.now() });
+}
+
+// ---------- LA BANQUE ----------
+// L'hôte décide de tout (gardes, caméras, alarme, butin) et envoie l'état ; chacun dessine.
+const BANK_CX = (BANK.X0 + BANK.X1) / 2;
+const facing = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
+const GUARD_BASE = [facing(BANK.guards[0].x, BANK.guards[0].z, BANK_CX, BANK.Z1 - 6), -Math.PI / 2, facing(BANK.guards[2].x, BANK.guards[2].z, BANK.gapX, BANK.wallZ)];
+const TELLER_YAW = Math.PI;                             // il regarde le hall (vers le sud)
+const BS = {                                            // (l'hôte)
+  g: BANK.guards.map((g, k) => ({ x: g.x, z: g.z, yaw: GUARD_BASE[k], hp: 60, ko: 0, deadUntil: 0, shotAt: 0 })),
+  c: BANK.cams.map(() => 0), alarmUntil: 0, wanted: new Map(), loot: new Map(), vaultAt: 0, tellerAt: 0, aim: new Map(), ghost: new Map(), tick: 0, sent: 0,
+};
+// ce que tout le monde voit (l'hôte le remplit aussi pour lui)
+const BC = { g: BS.g.map(g => [g.x, g.z, g.yaw, 0]), c: BS.c.map(() => 0), al: 0, wd: [], lo: [], va: 0 };
+const guardHead = g => new THREE.Vector3(g[0], BANK.F + 1.5, g[1]);
+const inBank = (p, m = 0) => p.x > BANK.X0 - m && p.x < BANK.X1 + m && p.z > BANK.Z0 - m && p.z < BANK.Z1 + m && p.y < BANK.H + 1;
+const forbidden = p => inBank(p) && p.z < BANK.forbidZ;
+const tellerHead = () => new THREE.Vector3(BANK.teller.x, BANK.F + 1.5, BANK.teller.z);
+const vaultDoor = () => new THREE.Vector3(BANK.vault.x, BANK.F + 1.2, BANK.vault.z + BANK.vault.d / 2 + 0.05);
+// x voit y ? (assez près, dans son champ de vision, pas de mur entre)
+function sees(eye, dir, p, range, cosMax) {
+  const v = p.clone().sub(eye), d = v.length();
+  if (d > range || d < 0.01) return false;
+  v.divideScalar(d);
+  if (dir && v.dot(dir) < cosMax) return false;
+  return wallDist(eye, v, d) >= d - 0.35;
+}
+// les joueurs vus par l'hôte : leur tête, et l'arme qu'ils tiennent (où, vers où)
+function worldPlayers() {
+  const list = [];
+  if (!deadUntil) {
+    const w = heldWeapon(0) || heldWeapon(1);
+    list.push({ id: net.myId || 'moi', head: myHead(), w: w ? { o: wPoint(w, WEAPONS[w.weapon].muzzle), d: wDir(w) } : null });
+  }
+  remotes.forEach((r, id) => {
+    if (r.rag || !r.av.root.visible) return;
+    let w = null;
+    for (const hp of Array.isArray(r.tgt.hold) ? r.tgt.hold : []) {
+      const e = weaponOf(hp.id);
+      if (e && isNums(hp.p, 3) && isNums(hp.q, 4)) { const q = Qa(hp.q); w = { o: VA(WEAPONS[e.weapon].muzzle).applyQuaternion(q).add(VA(hp.p)), d: new THREE.Vector3(1, 0, 0).applyQuaternion(q) }; }
+    }
+    list.push({ id, head: r.head.clone(), w });
+  });
+  return list;
+}
+function markWanted(id, now, why) {
+  const first = !BS.wanted.has(id);
+  BS.wanted.set(id, now);
+  BS.alarmUntil = now + 45000;
+  if (first) { const m = { t: 'bankev', k: 'wanted', v: id, why }; net.send(m); bankEvent(m); }
+}
+function bankHit(id, n, from) {
+  const now = performance.now();
+  if (/^g\d$/.test(id)) {
+    const g = BS.g[+id[1]];
+    if (!g || now < g.deadUntil) return;
+    g.hp -= n;
+    if (g.hp <= 0) { g.deadUntil = now + 90000; g.hp = 60; }
+    if (from) markWanted(from, now, 'garde');
+  } else if (/^c\d$/.test(id)) {
+    if (BS.c[+id[1]] !== undefined && !BS.c[+id[1]]) BS.c[+id[1]] = now;
+  }
+}
+function bankKO(id, from) {
+  const g = /^g\d$/.test(id) ? BS.g[+id[1]] : null, now = performance.now();
+  if (g && now > g.deadUntil) g.ko = now + 25000;
+}
+function bankPlayerDied(id) { BS.wanted.delete(id); BS.loot.delete(id); BS.ghost.set(id, performance.now() + RESPAWN_DELAY + 1500); }   // mort : on l'oublie (et on ne le revoit pas tout de suite)
+function bankCrack(id) {
+  const now = performance.now(), p = id === net.myId ? myHead() : remotes.get(id)?.head;
+  if (!p || p.distanceTo(vaultDoor()) > 2.6 || now < BS.vaultAt) return;
+  BS.vaultAt = now + 180000;
+  BS.loot.set(id, (BS.loot.get(id) || 0) + 5000);
+  const m = { t: 'bankev', k: 'vault', v: id }; net.send(m); bankEvent(m);
+}
+function bankTick(now, dt) {
+  if (!isBoss()) return;
+  const alarm = now < BS.alarmUntil;
+  // les gardes bougent
+  BS.g.forEach((g, k) => {
+    const def = BANK.guards[k];
+    if (now < g.deadUntil || now < g.ko) return;
+    if (!alarm && def.path) {
+      const [[ax, az], [bx, bz]] = def.path, L = Math.hypot(bx - ax, bz - az), s = (now / 1000 * 0.9) % (2 * L), f = s < L ? s / L : 2 - s / L;
+      g.x = ax + (bx - ax) * f; g.z = az + (bz - az) * f;
+      g.yaw = s < L ? facing(ax, az, bx, bz) : facing(bx, bz, ax, az);
+    } else if (!alarm) g.yaw = GUARD_BASE[k] + Math.sin(now / 1700 + k) * 0.9;
+  });
+  if (now - BS.tick < 100) return;
+  BS.tick = now;
+  const players = worldPlayers();
+  const eyes = [];
+  BS.g.forEach((g, k) => { if (now > g.deadUntil && now > g.ko) eyes.push({ eye: new THREE.Vector3(g.x, BANK.F + 1.55, g.z), dir: new THREE.Vector3(-Math.sin(g.yaw), -0.15, -Math.cos(g.yaw)).normalize(), range: 20, cos: Math.cos(1.0) }); });
+  BANK.cams.forEach((c, k) => { if (!BS.c[k]) eyes.push({ eye: VA(c.p), dir: VA(c.at).sub(VA(c.p)).normalize(), range: 17, cos: Math.cos(0.8) }); });
+  for (const P of players) {
+    if ((BS.ghost.get(P.id) || 0) > now) continue;
+    const bad = P.w || forbidden(P.head);
+    if (bad && eyes.some(E => sees(E.eye, E.dir, P.head, E.range, E.cos))) markWanted(P.id, now, P.w ? 'arme' : 'interdit');
+    else if (BS.wanted.has(P.id) && eyes.some(E => sees(E.eye, E.dir, P.head, E.range, E.cos))) BS.wanted.set(P.id, now);
+    // le braquage « bourrin » : on vise la caissière avec une arme
+    const th = tellerHead();
+    if (P.w && now > BS.tellerAt && P.head.distanceTo(th) < 8 && th.clone().sub(P.w.o).normalize().dot(P.w.d) > Math.cos(0.2)) {
+      const t = (BS.aim.get(P.id) || 0) + 0.1;
+      BS.aim.set(P.id, t);
+      if (t >= 1.2) {
+        BS.aim.delete(P.id); BS.tellerAt = now + 120000;
+        BS.loot.set(P.id, (BS.loot.get(P.id) || 0) + 2000);
+        markWanted(P.id, now, 'braquage');
+        const m = { t: 'bankev', k: 'teller', v: P.id }; net.send(m); bankEvent(m);
+      }
+    } else BS.aim.delete(P.id);
+    // le butin : on sort de la banque avec → il est à nous
+    if (BS.loot.has(P.id) && !inBank(P.head, 1.5)) {
+      const m = { t: 'cash', v: P.id, n: BS.loot.get(P.id) }; BS.loot.delete(P.id); net.send(m); bankEvent(m);
+    }
+  }
+  // oubliés au bout de 45 s sans être vus ; partis
+  BS.wanted.forEach((t, id) => { if (now - t > 45000 || (id !== net.myId && id !== 'moi' && !remotes.has(id))) BS.wanted.delete(id); });
+  if (!BS.wanted.size && BS.alarmUntil > now + 8000) BS.alarmUntil = now + 8000;
+  // les gardes tirent sur les recherchés qu'ils voient
+  if (now < BS.alarmUntil) BS.g.forEach((g, k) => {
+    if (now < g.deadUntil || now < g.ko) return;
+    const eye = new THREE.Vector3(g.x, BANK.F + 1.55, g.z);
+    let target = null, td = 1e9;
+    for (const P of players) if (BS.wanted.has(P.id)) { const d = P.head.distanceTo(eye); if (d < td && sees(eye, null, P.head, 30, 0)) { target = P; td = d; } }
+    if (!target) return;
+    g.yaw = facing(g.x, g.z, target.head.x, target.head.z);
+    if (now - g.shotAt < 900) return;
+    g.shotAt = now;
+    const o = eye.clone().add(new THREE.Vector3(-Math.sin(g.yaw) * 0.5, -0.3, -Math.cos(g.yaw) * 0.5));
+    const hit = Math.random() < THREE.MathUtils.clamp(0.75 - td * 0.025, 0.15, 0.75);
+    const aimP = target.head.clone().add(new THREE.Vector3(0, -0.3, 0));
+    if (!hit) aimP.add(new THREE.Vector3((Math.random() - 0.5) * 1.6, Math.random() * 0.8, (Math.random() - 0.5) * 1.6));
+    const m = { t: 'gshot', g: k, v: target.id, o: r3(o), p: r3(aimP), hit, n: 12 };
+    net.send(m); onGuardShot(m);
+  });
+  // les caméras se réparent, les gardes reviennent
+  BS.c.forEach((t, k) => { if (t && now - t > 90000 && now > BS.alarmUntil) BS.c[k] = 0; });
+  // l'état pour tout le monde
+  BC.g = BS.g.map(g => [Math.round(g.x * 100) / 100, Math.round(g.z * 100) / 100, Math.round(g.yaw * 100) / 100, now < g.deadUntil ? 2 : now < g.ko ? 1 : 0]);
+  BC.c = BS.c.map(t => t ? 1 : 0); BC.al = now < BS.alarmUntil ? 1 : 0; BC.wd = [...BS.wanted.keys()]; BC.lo = [...BS.loot]; BC.va = now < BS.vaultAt ? 1 : 0;
+  if (now - BS.sent > 200 && net.online()) { BS.sent = now; net.send({ t: 'bank', ...BC }); }
+}
+function applyBank(m) {
+  if (Array.isArray(m.g) && m.g.length === BC.g.length && m.g.every(g => isNums(g, 4))) BC.g = m.g;
+  if (Array.isArray(m.c) && m.c.length === BC.c.length) BC.c = m.c.map(x => x ? 1 : 0);
+  BC.al = m.al ? 1 : 0; BC.va = m.va ? 1 : 0;
+  BC.wd = Array.isArray(m.wd) ? m.wd.filter(x => typeof x === 'string') : [];
+  BC.lo = Array.isArray(m.lo) ? m.lo.filter(x => Array.isArray(x) && typeof x[0] === 'string') : [];
+}
+const isMe = id => id === net.myId || id === 'moi';
+let myCash = (() => { try { return +localStorage.getItem('bpvr-cash') || 0; } catch (e) { return 0; } })();
+function bankEvent(m) {
+  const who = isMe(m.v) ? 'TU' : nameOf(m.v);
+  if (m.k === 'wanted') {
+    if (isMe(m.v)) { toast('REPERE ! LES GARDES TE TIRENT DESSUS', '#ff6b6b', 3000); buzz(1, 300); }
+    else if (zoneOf(myHead()) === 'monde') toast('ALARME A LA BANQUE !', '#ff6b6b', 2500);
+  } else if (m.k === 'teller') toast(isMe(m.v) ? 'LA CAISSIERE TE DONNE 2000 $ ! SORS DE LA BANQUE !' : nameOf(m.v) + ' BRAQUE LA BANQUE !', '#ffd43b', 3500);
+  else if (m.k === 'vault') toast(isMe(m.v) ? 'COFFRE OUVERT : 5000 $ ! SORS DISCRETEMENT' : 'LE COFFRE EST OUVERT...', '#ffd43b', 3500);
+  else if (m.t === 'cash') {
+    if (isMe(m.v)) { myCash += +m.n || 0; try { localStorage.setItem('bpvr-cash', String(myCash)); } catch (e) { } toast('+' + m.n + ' $ ! TU AS ' + myCash + ' $', '#69db7c', 3500); tagSound('start'); }
+    else toast(nameOf(m.v) + ' S\'EST ENFUI AVEC ' + m.n + ' $', '#ffd43b', 2500);
+  }
+}
+function onGuardShot(m) {
+  const o = VA(m.o), p = VA(m.p), d = p.clone().sub(o).normalize();
+  weaponFx(o, [[d, Math.min(o.distanceTo(p), wallDist(o, d, 40))]], 'pistolet');
+  if (m.hit && isMe(m.v)) takeHit(+m.n || 12, 'garde');
+}
+
+// --- ce qu'on voit de la banque : gardes, caissière, caméras, porte du coffre, alarme, panneaux
+const bankVis = { guards: [], teller: null, cams: [], door: null, light: null };
+function signMesh(text, w, h, bg, fg) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = Math.round(512 * h / w);
+  const g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = fg; g.font = `${Math.round(c.height * 0.5)}px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 256, c.height / 2);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: t }));
+}
+function buildBank() {
+  const s1 = signMesh('BANQUE', 6, 0.9, '#1f3b63', '#ffd43b'); s1.position.set(BANK_CX, 4.4, BANK.Z1 + 0.43); scene.add(s1);
+  const s2 = signMesh('ARMURERIE', 8, 0.8, '#3b1f1f', '#ffffff'); s2.position.set(ARMORY.x, 3.2, ARMORY.z + 3.62); scene.add(s2);
+  BANK.cams.forEach(c => {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.34), new THREE.MeshStandardMaterial({ color: 0xd9d9d9 }));
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.06, 12).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+    lens.position.z = -0.19;
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
+    led.position.set(0.06, 0.1, -0.12);
+    g.add(body, lens, led);
+    g.position.copy(VA(c.p)); g.lookAt(VA(c.at)); g.rotateY(Math.PI);
+    g.userData.q = g.quaternion.clone();
+    scene.add(g);
+    bankVis.cams.push({ g, led });
+  });
+  // la porte du coffre (une charnière à gauche) et son volant
+  const v = BANK.vault, hinge = new THREE.Group();
+  hinge.position.set(v.x - v.w / 2 + 0.15, BANK.F, v.z + v.d / 2 + 0.04);
+  const door = new THREE.Mesh(new THREE.BoxGeometry(v.w - 0.3, v.h - 0.2, 0.12), new THREE.MeshStandardMaterial({ color: 0x9aa1a8, metalness: 0.6, roughness: 0.35 }));
+  door.position.set((v.w - 0.3) / 2, (v.h - 0.2) / 2 + 0.05, 0.06);
+  const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.05, 8, 20), new THREE.MeshStandardMaterial({ color: 0xc9a227, metalness: 0.7, roughness: 0.3 }));
+  wheel.position.set((v.w - 0.3) / 2, 1.25, 0.16);
+  hinge.add(door, wheel); scene.add(hinge);
+  bankVis.door = hinge;
+  bankVis.light = new THREE.PointLight(0xff2020, 0, 18, 2);
+  bankVis.light.position.set(BANK_CX, BANK.H - 0.6, (BANK.Z0 + BANK.Z1) / 2); scene.add(bankVis.light);
+}
+function makeNpc(color) {
+  if (!gorillaTemplate) return null;
+  const av = makeGorilla(cloneModel(gorillaTemplate), { color });
+  if (!av) return null;
+  scene.add(av.root);
+  return av;
+}
+const _gq = new THREE.Quaternion();
+function poseNpc(av, x, z, yaw, state, gun) {
+  const head = new THREE.Vector3(x, BANK.F + 1.5, z);
+  _gq.setFromAxisAngle(Y_AXIS, yaw);
+  const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+  const hands = [
+    { ball: head.clone().addScaledVector(fwd, gun ? 0.42 : 0.15).addScaledVector(right, 0.14).add(new THREE.Vector3(0, gun ? -0.3 : -0.8, 0)), gripQ: _gq.clone(), side: 'D' },
+    { ball: head.clone().addScaledVector(right, -0.3).add(new THREE.Vector3(0, -0.8, 0)), gripQ: _gq.clone(), side: 'G' },
+  ];
+  poseGorilla(av, head, _gq, hands);
+  if (state) {                                          // assommé ou mort : couché sur le dos
+    av.root.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
+    av.root.position.set(x, BANK.F + 0.15, z).addScaledVector(fwd, 0.5);
+  }
+  return hands[0];
+}
+let sirenAt = 0, alarmWas = 0;
+function updateBankVis(now) {
+  const near = zoneOf(myHead()) === 'monde';
+  if (!near || !armesModel) { bankVis.guards.forEach(g => { if (g) g.av.root.visible = false; }); if (bankVis.teller) bankVis.teller.root.visible = false; return; }
+  if (!bankVis.guards.length && gorillaTemplate) {
+    BANK.guards.forEach(() => { const av = makeNpc('#1d3557'); if (!av) return; const gun = armesModel.getObjectByName('Pistolet').clone(true); scene.add(gun); bankVis.guards.push({ av, gun }); });
+    bankVis.teller = makeNpc('#2b8a3e');
+  }
+  BC.g.forEach((g, k) => {
+    const v = bankVis.guards[k];
+    if (!v) return;
+    v.av.root.visible = true;
+    const h = poseNpc(v.av, g[0], g[1], g[2], g[3], true);
+    v.gun.visible = !g[3];
+    if (!g[3]) { v.gun.quaternion.copy(h.gripQ).multiply(WQ); v.gun.position.copy(VA(WEAPONS.pistolet.grip).negate().applyQuaternion(v.gun.quaternion).add(h.ball)); }
+  });
+  if (bankVis.teller) { bankVis.teller.root.visible = true; poseNpc(bankVis.teller, BANK.teller.x, BANK.teller.z, TELLER_YAW, 0, false); }
+  bankVis.cams.forEach((c, k) => {
+    const broken = !!BC.c[k];
+    c.led.visible = !broken && Math.floor(now / 600) % 2 === 0;
+    c.g.quaternion.copy(c.g.userData.q);
+    if (broken) c.g.rotateX(-0.7);
+  });
+  if (bankVis.door) bankVis.door.rotation.y = THREE.MathUtils.lerp(bankVis.door.rotation.y, BC.va ? -1.7 : 0, 0.05);
+  if (bankVis.light) bankVis.light.intensity = BC.al ? (Math.floor(now / 350) % 2 ? 14 : 0) : 0;
+  // la sirène : deux notes, plus fort quand on est près
+  if (BC.al && now - sirenAt > 700) {
+    sirenAt = now;
+    try {
+      const A = ac(), t = A.currentTime, d = myHead().distanceTo(new THREE.Vector3(BANK_CX, 2, BANK.Z1));
+      const vol = 0.25 / (1 + d * 0.06), o = A.createOscillator(), g = A.createGain();
+      o.type = 'square'; o.frequency.setValueAtTime(Math.floor(now / 700) % 2 ? 880 : 660, t);
+      g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+      o.connect(g).connect(A.destination); o.start(t); o.stop(t + 0.68);
+    } catch (x) { }
+  }
+}
+
+// --- chaque image
+let crackT = 0, fistWas = [false, false], fistP = [null, null], fistAt = [0, 0];
+function updateWeapons(now, dt) {
+  // les armes posées se calment ; celles qu'on lâche loin reviennent à l'armurerie au bout d'1 min (l'hôte)
+  for (const e of things) if (e.weapon) {
+    const free = !e.prop.held && !isLocallyHeld(e) && !remoteHolder.has(e.id);
+    if (!free) { e.freeSince = null; e.rest = false; continue; }
+    if (e.freeSince == null) e.freeSince = now;
+    if (!e.rest) { e.restT = e.prop.grounded && e.prop.vel.lengthSq() < 1e-3 ? e.restT + dt : 0; if (e.restT > 0.6) e.rest = true; }
+    if (isBoss() && now - e.freeSince > 60000 && e.prop.pos.distanceTo(VA(e.home)) > 1) {
+      e.prop.pos.copy(VA(e.home)); e.prop.quat.copy(LIE_Q); e.prop.vel.set(0, 0, 0); e.rest = true;
+      e.ammo = WEAPONS[e.weapon].mag; e.magOut = e.needCharge = false; e.pumped = true; if (e.part) { e.part.visible = true; e.part.position.set(0, 0, 0); }
+      placeThing(e);
+    }
+  }
+  // tirer, recharger
+  for (let i = 0; i < 2; i++) {
+    const e = heldWeapon(i);
+    const tr = trigger(i);
+    if (e) {
+      if (tr && (!trigWas[i] || WEAPONS[e.weapon].auto) && now >= (e.nextShot || 0)) fireWeapon(i, e, now);
+      reloadStep(i, e, dt);
+    }
+    trigWas[i] = tr;
+  }
+  // le poing (grip sans rien dans la main) : un coup rapide sur une tête assomme
+  if (worldOn()) for (let i = 0; i < 2; i++) {
+    const fist = gripDown(i) && !held[i] && !myArmGone(i) && !deadUntil && now > stunUntil;
+    const rel = handMeshes[i].position.clone().sub(rig.position);
+    const speed = fistP[i] && dt > 0 ? rel.distanceTo(fistP[i]) / dt : 0;
+    fistP[i] = rel;
+    if (!fist || speed < 2.2 || now - fistAt[i] < 700) continue;
+    const p = handMeshes[i].position;
+    let hit = null;
+    remotes.forEach((r, id) => { if (!hit && !r.rag && r.av.root.visible && r.head.distanceTo(p) < 0.28 * (r.av.size || 1)) hit = id; });
+    BC.g.forEach((g, k) => { if (!hit && g[3] === 0 && guardHead(g).distanceTo(p) < 0.3) hit = 'g' + k; });
+    if (!hit) continue;
+    fistAt[i] = now;
+    punchSound(p);
+    try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(1, 90); } catch (x) { }
+    if (hit[0] === 'g' && isBoss()) bankKO(hit, net.myId);
+    else net.send({ t: 'ko', v: hit });
+  }
+  // percer le coffre : une main posée sur la porte pendant 4 s
+  let doing = '';
+  if (worldOn() && !BC.va && !deadUntil && forbidden(myHead())) {
+    const door = vaultDoor(), on = [0, 1].some(i => !held[i] && !myArmGone(i) && Math.abs(handMeshes[i].position.z - door.z) < 0.35 && Math.abs(handMeshes[i].position.x - door.x) < BANK.vault.w / 2 && Math.abs(handMeshes[i].position.y - door.y) < 1.1);
+    crackT = on ? crackT + dt : 0;
+    if (on) { doing = 'PERCAGE DU COFFRE...'; if (Math.floor(now / 150) % 3 === 0) buzz(0.15, 20); }
+    if (crackT >= 4) { crackT = 0; if (isBoss()) bankCrack(net.myId); else net.send({ t: 'crack' }); }
+  } else crackT = 0;
+  // les roquettes, les explosions, les chargeurs qui tombent
+  for (let k = rockets.length - 1; k >= 0; k--) {
+    const r = rockets[k]; r.t += dt;
+    r.m.position.lerpVectors(r.o, r.p, Math.min(1, r.t / r.T));
+    if (r.t >= r.T) { scene.remove(r.m); rockets.splice(k, 1); explode(r.p, r.from); }
+  }
+  for (let k = booms.length - 1; k >= 0; k--) {
+    const b = booms[k], a = (now - b.at) / 450;
+    if (a >= 1) { scene.remove(b.m); b.m.geometry.dispose(); b.m.material.dispose(); booms.splice(k, 1); continue; }
+    b.m.scale.setScalar(0.5 + a * WEAPONS.rpg.splash); b.m.material.opacity = 0.9 * (1 - a);
+  }
+  for (let k = fallers.length - 1; k >= 0; k--) {
+    const f = fallers[k]; f.v.y -= 9.8 * dt; f.m.position.addScaledVector(f.v, dt);
+    if (now - f.at > 1500) { scene.remove(f.m); fallers.splice(k, 1); }
+  }
+  // la vie
+  if (wasDeadW && !deadUntil) myHP = MY_HP;
+  wasDeadW = !!deadUntil;
+  if (!deadUntil && myHP < MY_HP && now - lastHurt > 6000) myHP = Math.min(MY_HP, myHP + 10 * dt);
+  hurtMesh.material.opacity *= Math.exp(-3 * dt);
+  hurtMesh.visible = hurtMesh.material.opacity > 0.01 || (worldOn() && myHP < 40);
+  if (worldOn() && myHP < 40 && !deadUntil) hurtMesh.material.opacity = Math.max(hurtMesh.material.opacity, 0.12 + 0.06 * Math.sin(now / 200));
+  if (!deadUntil) {                                     // assommé : presque noir
+    if (now < koUntil) { blackout.visible = true; blackout.material.opacity = 0.85; }
+    else if (koUntil) { koUntil = 0; blackout.visible = false; blackout.material.opacity = 0; }
+  }
+  bankTick(now, dt);
+  updateBankVis(now);
+  // la barre en bas
+  if (!worldOn() && !heldWeapon(0) && !heldWeapon(1)) return;
+  let text = '', color = '#fff', k = 1;
+  const w = heldWeapon(1) || heldWeapon(0);
+  const loot = (BC.lo.find(x => isMe(x[0])) || [])[1];
+  if (now < koUntil) { text = 'ASSOMME !'; color = '#ffd43b'; k = (koUntil - now) / 3000; }
+  else if (doing) { text = doing; color = '#69db7c'; k = crackT / 4; }
+  else if (w) {
+    const W = WEAPONS[w.weapon];
+    k = w.ammo / W.mag; color = '#f2b134';
+    text = W.name + ' ' + w.ammo + '/' + W.mag;
+    if (w.magOut) text += ' - REMETS LE CHARGEUR';
+    else if (w.needCharge) text += ' - TAPE LE DESSUS';
+    else if (w.weapon === 'pompe' && !w.pumped && w.ammo > 0) text += ' - POMPE !';
+    else if (w.ammo === 0) { text += ' - ' + W.hint; color = '#ff8787'; }
+  }
+  else if (loot) { text = 'BUTIN ' + loot + ' $ : SORS DE LA BANQUE !'; color = '#ffd43b'; }
+  else if (BC.wd.some(isMe)) { text = 'RECHERCHE PAR LES GARDES !'; color = '#ff6b6b'; }
+  else if (worldOn() && myHP < MY_HP) { text = 'VIE ' + Math.ceil(myHP); color = '#ff8787'; k = myHP / MY_HP; }
+  if (text) { cryHud.visible = true; drawBar(text, color, k); }
+}
+
 const DEMO = new URLSearchParams(location.search).has('demo');
 if (DEMO) window.dbg = { THREE, renderer, scene, camera, grips, rig, handMeshes, dummy, things, dummyArms, held, addMouth, splitPlayer, fingerTip, get avatar() { return avatar; } };
 const demoCam = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 100);
@@ -5146,6 +5804,7 @@ if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUM
 if (DEMO) window.rumbleLog = [];
 if (DEMO) { Object.assign(window.dbg, { punched: () => Math.max(0, punchedUntil - performance.now()), bonesOf: r => r.av.crawler && r.av.crawler.bones, TAG, net, ME, waves, waveUni, PCFG, avatarSize: () => playerSize, offer: () => offer.map(c => c.r), remotes, handMeshes, camera, scene, takeTool, shoot, pickRole, hipOf, healArms, rolePanel, corpseMeshes, setTool: i => { toolHand = i; }, tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
   pullArm, ripArm, clearTear, makeTear, updateTear, removeTear, stretchHead, unstretchHead, get dummyTete() { return dummyTete; }, dummy, drops, splats });
+if (DEMO) Object.assign(window.dbg, { WEAPONS, onNet, allowMsg, onGuardShot, gripGrab, heldWeapon, fireWeapon, reloadStep, bankKO, explode, wPoint, wDir, BS, BC, BANK, ARMORY, takeHit, knockedOut, rayHit, worldPlayers, tellerHead, guardHead, vaultDoor, bankVis, hp: () => myHP, cash: () => myCash, ko: () => koUntil, myHead, WORLD_SPAWN });
   Object.defineProperty(window.dbg, 'deadUntil', { get: () => deadUntil }); Object.defineProperty(window.dbg, 'carriedBy', { get: () => carriedBy }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
 function ripDemoPose(t) {
