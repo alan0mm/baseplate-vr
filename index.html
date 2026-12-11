@@ -223,7 +223,7 @@ for (const b of LEVEL) {
 // Comme c'est la matière des blocs qui les dessine, ils suivent le terrain et un mur les cache.
 // uWaves : pour chaque onde, son centre et son âge (0 → 1, -1 = éteinte). uWaveLim : jusqu'où elle va dans
 // chaque direction avant de taper un mur (une ligne par onde, une case par direction).
-const WAVE_MAX = 16, WAVE_DIRS = 64, WAVE_R = 5, NINJA_WAVE_R = 7;
+const WAVE_MAX = 16, WAVE_DIRS = 64, WAVE_R = 5, NINJA_WAVE_R = 7, FIGHT_WAVE_R = 8;
 const waveLim = new THREE.DataTexture(new Float32Array(WAVE_DIRS * WAVE_MAX), WAVE_DIRS, WAVE_MAX, THREE.RedFormat, THREE.FloatType);
 const waveUni = { uWaveOn: { value: 0 }, uWaves: { value: Array.from({ length: WAVE_MAX }, () => new THREE.Vector4(0, 0, 0, -1)) }, uWaveLim: { value: waveLim } };
 function waveShader(sh) {
@@ -243,8 +243,8 @@ function waveShader(sh) {
           vec4 w = uWaves[i];
           if (w.w < 0.0) continue;
           vec3 v = vWaveP - w.xyz;
-          float big = step(1.5, w.w); w.w -= 2.0 * big;                // l'onde d'un ninja
-          float R = mix(${WAVE_R.toFixed(1)}, ${NINJA_WAVE_R.toFixed(1)}, big) * (1.0 - (1.0 - w.w) * (1.0 - w.w)), d = length(v);
+          float kind = floor(w.w * 0.5); w.w -= 2.0 * kind;             // 1 = ninja, 2 = fighter
+          float R = (kind < 0.5 ? ${WAVE_R.toFixed(1)} : kind < 1.5 ? ${NINJA_WAVE_R.toFixed(1)} : ${FIGHT_WAVE_R.toFixed(1)}) * (1.0 - (1.0 - w.w) * (1.0 - w.w)), d = length(v);
           if (v.y < -1.5 || v.y > 2.5 || d > R + 0.4) continue;
           float lim = textureLod(uWaveLim, vec2(atan(v.z, v.x) / 6.2831853 + 0.5, (float(i) + 0.5) / ${WAVE_MAX.toFixed(1)}), 0.0).r;
           if (length(v.xz) > lim + 0.12) continue;                     // derrière un mur
@@ -2233,7 +2233,7 @@ function throwBody(h) {
   net.send({ t: 'throw', v: h.v, vel: r3(vel) });
 }
 function applyCarry(S, dt) {
-  if (performance.now() < stunUntil) {   // sonné : je ne bouge plus (les mains lâchent)
+  if (performance.now() < Math.max(stunUntil, punchedUntil)) {   // sonné : je ne bouge plus (les mains lâchent)
     S.velocity.x = 0; S.velocity.z = 0; if (S.velocity.y > 0) S.velocity.y = 0;
     S.hands.forEach(h => { h.anchored = false; });
   }
@@ -2580,6 +2580,10 @@ const isPQ = o => !!o && isNums(o.p, 3) && isNums(o.q, 4);
 const isPose = o => isPQ(o) && typeof o.id === 'string' && (o.v === undefined || isNums(o.v, 3));
 // seul un monstre (de la manche) peut toucher aux gorilles, et seulement de près
 const HURT_DIST = 8;
+function near8(from, v) {
+  const a = headOfId(from), b = headOfId(v);
+  return !!a && !!b && a.distanceTo(b) < HURT_DIST;
+}
 function mayHurt(from, v, asleepOk = false) {
   if (TAG.mode !== 'monster' || (TAG.phase !== 'play' && TAG.phase !== 'end') || !TAG.it.has(from)) return false;
   if (!asleepOk && performance.now() < TAG.graceUntil) return false;
@@ -2610,6 +2614,7 @@ function allowMsg(m, from) {
       r.screamAt = now;
       return true;
     }
+    case 'punch': return isFighter(from) && !isFake(from) && TAG.it.has(m.v) && near8(from, m.v) && performance.now() >= TAG.graceUntil;
     case 'role': return ROLES.includes(m.r);
     case 'shot': return isNums(m.o, 3) && isNums(m.d, 3) && (m.hit === null || typeof m.hit === 'string') && mayShoot(from);
     case 'revive': case 'loot': case 'heal': return typeof m.v === 'string';
@@ -2758,6 +2763,8 @@ function onNet(m) {
     if (net.isHost) eatenIds.add(from);
     if (r && r.av.root.visible) { bloodBurst(r.head, 140); ripSound(r.head); r.av.root.visible = false; halved.push({ av: r.av, until: performance.now() + RESPAWN_DELAY + 300 }); }
     for (let i = 0; i < 2; i++) if (held[i] && held[i].v === from) held[i] = null;
+  } else if (m.t === 'punch') {
+    gotPunch(m.v);
   } else if (m.t === 'role') {
     if (net.isHost) hostRole(from, m.r);
   } else if (m.t === 'shot') {
@@ -3655,6 +3662,7 @@ let cryShown = '';
 function drawCry(now) {
   let text, color, k;
   if (now < gunStunUntil) { text = 'ASSOMME !'; color = '#ffd43b'; k = (gunStunUntil - now) / GUN_STUN; }
+  else if (now < punchedUntil) { text = 'FRAPPE ! ATTRAPE-LE !'; color = '#ffd43b'; k = (punchedUntil - now) / PUNCH_MAX; }
   else if (monsterAsleep()) { text = 'TU DORS ENCORE...'; color = '#868e96'; k = 0; }
   else if (now < screamUntil) { text = 'CRI : ' + Math.ceil((screamUntil - now) / 1000) + ' S'; color = '#ff4d4d'; k = (screamUntil - now) / SCREAM_TIME; }
   else if (now < screamReadyAt) { text = 'RECHARGE : ' + Math.ceil((screamReadyAt - now) / 1000) + ' S'; color = '#ffd43b'; k = 1 - (screamReadyAt - now) / SCREAM_COOLDOWN; }
@@ -3706,7 +3714,7 @@ const waves = Array.from({ length: WAVE_MAX }, () => ({ start: -1e9 }));
 // jusqu'où l'onde va dans chaque direction avant un mur. On regarde un peu au-dessus du sol, pour que
 // l'onde passe par-dessus les marches et les caisses ; plus bas si on est sous quelque chose (tunnel).
 function waveLimits(p, row) {
-  const near = solids.filter(b => b.max.x > p.x - NINJA_WAVE_R && b.min.x < p.x + NINJA_WAVE_R && b.max.z > p.z - NINJA_WAVE_R && b.min.z < p.z + NINJA_WAVE_R);
+  const near = solids.filter(b => b.max.x > p.x - FIGHT_WAVE_R && b.min.x < p.x + FIGHT_WAVE_R && b.max.z > p.z - FIGHT_WAVE_R && b.min.z < p.z + FIGHT_WAVE_R);
   let hits = [];
   for (const up of [1.2, 0.6, 0.3]) {
     const y = p.y + up;
@@ -3728,7 +3736,7 @@ function waveLimits(p, row) {
 function addWave(p, now, id) {
   let i = 0;
   waves.forEach((w, k) => { if (w.start < waves[i].start) i = k; });   // la plus vieille laisse sa place
-  waves[i].start = now; waves[i].id = id; waves[i].ninja = isNinja(id);
+  waves[i].start = now; waves[i].id = id; waves[i].kind = isNinja(id) ? 1 : isFighter(id) ? 2 : 0;
   waveUni.uWaves.value[i].set(p.x, p.y, p.z, 0);
   waveLimits(p, i);
 }
@@ -3751,8 +3759,8 @@ function updateWaves() {
   });
   let any = false;
   waves.forEach((w, i) => {
-    const age = (now - w.start) / (w.ninja ? NINJA_WAVE_TIME : WAVE_TIME);
-    waveUni.uWaves.value[i].w = on && age < 1 ? age + (w.ninja ? 2 : 0) : -1;
+    const age = (now - w.start) / (w.kind === 1 ? NINJA_WAVE_TIME : WAVE_TIME);
+    waveUni.uWaves.value[i].w = on && age < 1 ? age + 2 * (w.kind || 0) : -1;
     if (on && age < 1) any = true;
   });
   waveUni.uWaveOn.value = any ? 1 : 0;
@@ -3768,7 +3776,58 @@ function updateWaves() {
 // C'est l'hôte qui décide de tout (TAG.roles, TAG.corpses).
 // NINJA : plus petit, pas de lampe ; B → presque transparent quelques secondes (plus d'ondes, un peu moins rapide).
 //   Ses ondes sont grandes mais durent moins longtemps.
-const ROLES = ['heal', 'sher', 'ninj'];
+// FIGHTER : ses coups de poing bloquent le monstre 0,5 s chacun, sans attente ; en rafale, ça s'additionne.
+//   Le monstre bloqué peut quand même attraper. Les ondes du fighter sont plus grandes.
+const ROLES = ['heal', 'sher', 'ninj', 'figh'];
+const PUNCH_STUN = 500, PUNCH_MAX = 2000;   // ms ; une rafale bloque au plus 2 s après le dernier coup
+const PUNCH_SPEED = 1.2;                    // m/s : la vitesse de la main (par rapport au corps)
+function isFighter(id) { try { const x = roleOf(id); return !!x && x.r === 'figh' && isAlive(id); } catch (e) { return false; } }
+const fist = [{ p: null, touch: false, at: 0 }, { p: null, touch: false, at: 0 }];
+function updatePunch(now, dt) {
+  const x = canUse();
+  if (!x || x.r !== 'figh' || isFake(net.myId) || carriedBy || now < TAG.graceUntil) { fist.forEach(f => { f.p = null; f.touch = true; }); return; }
+  // ce qu'on peut taper sur chaque monstre visible
+  const targets = [];
+  remotes.forEach((r, id) => {
+    if (!TAG.it.has(id) || r.av.look !== 'big' || r.rag) return;
+    const pts = [r.head], c = r.av.crawlerOn && r.av.crawler;
+    if (c) ['Head', 'Chest', 'Spine', 'Hips'].forEach(n => { if (c.bones[n]) pts.push(c.bones[n].getWorldPosition(new THREE.Vector3())); });
+    else pts.push(r.av.bones.Torse.getWorldPosition(new THREE.Vector3()));
+    targets.push({ id, pts, rad: Math.max(0.4, 0.7 * (r.av.size || 1)) });
+  });
+  fist.forEach((f, i) => {
+    const p = handMeshes[i].position, rel = p.clone().sub(rig.position);
+    const speed = f.p && dt > 0 ? rel.distanceTo(f.p) / dt : 0;
+    f.p = rel;
+    const hit = myArmGone(i) ? null : targets.find(t => t.pts.some(q => q.distanceTo(p) < t.rad));
+    if (hit && !f.touch && speed > PUNCH_SPEED && now - f.at > 100) {
+      f.at = now;
+      try { inputSources[i]?.gamepad?.hapticActuators?.[0]?.pulse(0.9, 80); } catch (e) { }
+      net.send({ t: 'punch', v: hit.id });
+      gotPunch(hit.id);
+    }
+    f.touch = !!hit;
+  });
+}
+// quelqu'un (v) a pris un coup de poing
+function gotPunch(v) {
+  const now = performance.now(), h = headOfId(v);
+  if (h) punchSound(h);
+  if (v !== net.myId || deadUntil) return;
+  punchedUntil = Math.min(now + PUNCH_MAX, Math.max(now, punchedUntil) + PUNCH_STUN);
+  buzz(1, 150);
+}
+function punchSound(p) {
+  try {
+    const A = ac(), t = A.currentTime, vol = 0.9 / (1 + p.distanceTo(myHead()) * 0.2);
+    const o = A.createOscillator(), g = A.createGain(), n = A.createBufferSource(), f = A.createBiquadFilter();
+    o.frequency.setValueAtTime(160, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.15);
+    n.buffer = getNoise(); f.type = 'lowpass'; f.frequency.value = 1400;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    o.connect(g); n.connect(f).connect(g); g.connect(A.destination);
+    o.start(t); o.stop(t + 0.2); n.start(t); n.stop(t + 0.08);
+  } catch (e) { /* pas de son */ }
+}
 const VANISH_TIME = 5000, VANISH_WAIT = 25000, NINJA_SLOW = 0.8;
 let vanishUntil = 0, vanishReadyAt = 0;
 function isNinja(id) { try { const x = roleOf(id); return !!x && x.r === 'ninj' && isAlive(id); } catch (e) { return false; } }
@@ -3785,6 +3844,7 @@ const ROLE_TIME = 12000;                // ms pour choisir (après : au hasard)
 const HIP_REACH = 0.28, TOUCH = 0.8;    // m
 const eatenIds = new Set();             // (hôte) ceux que la Gueule vient de manger
 let toolHand = -1;                      // la main qui tient mon objet (-1 = à la hanche)
+let punchedUntil = 0;                   // frappé par un fighter : je ne bouge plus (mais je peux attraper)
 let revivePos = null, gunStunUntil = 0, roleUntil = 0, rolePicked = false, myShotAt = -1e9;
 const isAlive = id => TAG.mode === 'monster' && TAG.phase === 'play' && TAG.players.has(id) && !TAG.dead.has(id) && roomIds().includes(id);
 const roleOf = id => TAG.mode === 'monster' && TAG.phase === 'play' ? TAG.roles.get(id) || null : null;
@@ -3925,7 +3985,7 @@ function placeTool(t, head, headQ, s, hand) {
 }
 // o.tool = l'objet affiché (créé, changé ou caché selon le rôle)
 function showTool(o, role) {
-  const kind = role && role.r !== 'ninj' && !(role.r === 'heal' && role.used) ? role.r : null;
+  const kind = role && (role.r === 'heal' || role.r === 'sher') && !(role.r === 'heal' && role.used) ? role.r : null;
   if (o.tool && o.tool.kind !== kind) { scene.remove(o.tool.g); o.tool = null; }
   if (kind && !o.tool) o.tool = makeTool(kind);
   return o.tool;
@@ -3938,7 +3998,7 @@ laser.visible = false; laser.frustumCulled = false; scene.add(laser);
 const canUse = () => { const x = roleOf(net.myId); return x && isAlive(net.myId) && !deadUntil && ME.look !== 'big' && !(x.r === 'heal' && x.used) ? x : null; };
 function takeTool(i) {
   const x = canUse();
-  if (!x || x.r === 'ninj' || held[i] || myArmGone(i)) return;
+  if (!x || (x.r !== 'heal' && x.r !== 'sher') || held[i] || myArmGone(i)) return;
   if (handMeshes[i].position.distanceTo(hipOf(myHead(), camera.quaternion, playerSize).p) > HIP_REACH * playerSize + 0.05) return;
   toolHand = i;
   buzz(0.4, 60);
@@ -4053,6 +4113,7 @@ const CARD = {
   heal: ['HEALER', '#51cf66', ['SOIGNE LES BRAS', 'RANIME UN MORT', '(UNE SEULE FOIS)']],
   sher: ['SHERIF', '#f2b134', ['3 BALLES', 'ASSOMME LE MONSTRE', 'VISE BIEN !']],
   ninj: ['NINJA', '#b197fc', ['PETIT, SANS LAMPE', 'BOUTON B :', 'INVISIBLE']],
+  figh: ['FIGHTER', '#ff6b6b', ['FRAPPE LE MONSTRE', 'RAFALE = BLOQUE', 'MAIS BRUYANT']],
 };
 const roleCards = ROLES.map(r => {
   const c = document.createElement('canvas'); c.width = 320; c.height = 384;
@@ -4067,6 +4128,10 @@ const roleCards = ROLES.map(r => {
   } else if (r === 'heal') {                           // une croix
     g.fillStyle = '#fff'; g.beginPath(); g.arc(160, 182, 70, 0, 6.3); g.fill();
     g.fillStyle = '#d62828'; g.fillRect(142, 132, 36, 100); g.fillRect(110, 164, 100, 36);
+  } else if (r === 'figh') {                           // un poing
+    g.fillStyle = '#e03131'; g.beginPath(); g.arc(168, 170, 58, 0, 6.3); g.fill(); g.fillRect(118, 170, 80, 48);
+    g.beginPath(); g.arc(112, 188, 26, 0, 6.3); g.fill();
+    g.fillStyle = '#f1f3f5'; g.fillRect(118, 222, 80, 24);
   } else {                                             // une étoile de ninja
     g.fillStyle = '#ced4da'; g.beginPath();
     for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4 - Math.PI / 2, d = k % 2 ? 26 : 76; g.lineTo(160 + Math.cos(a) * d, 182 + Math.sin(a) * d); }
@@ -4082,7 +4147,7 @@ const roleCards = ROLES.map(r => {
 });
 let offer = [];                         // les 2 cartes tirées au hasard pour moi cette manche
 function offerRoles() {
-  toolHand = -1; myShotAt = -1e9; revivePos = null; rolePicked = false; gunStunUntil = 0;
+  toolHand = -1; myShotAt = -1e9; revivePos = null; rolePicked = false; gunStunUntil = punchedUntil = 0;
   vanishUntil = vanishReadyAt = 0;
   offer = [...roleCards];
   for (let k = offer.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [offer[k], offer[j]] = [offer[j], offer[k]]; }
@@ -4194,11 +4259,14 @@ function updateRoles(now, dt) {
   if (iAmGueule()) return;
   let text = '', color = '#fff', k = 1;
   if (now < gunStunUntil) { text = 'ASSOMME !'; color = '#ffd43b'; k = (gunStunUntil - now) / GUN_STUN; }
+  else if (now < punchedUntil) { text = 'FRAPPE ! ATTRAPE-LE !'; color = '#ffd43b'; k = (punchedUntil - now) / PUNCH_MAX; }
   else if (asking && rolePanel.visible) { text = 'TOUCHE TON ROLE : ' + Math.ceil((roleUntil - now) / 1000) + ' S'; k = (roleUntil - now) / ROLE_TIME; }
   else if (doing) { text = doing + '...'; color = '#69db7c'; k = Math.min(1, touchTime / need); }
   else if (x && x.r === 'heal' && isAlive(net.myId) && ME.look !== 'big' && !deadUntil) {
     if (x.used) { text = 'PLUS DE BANDAGE'; color = '#868e96'; k = 0; }
     else { text = isFake(net.myId) ? 'FAUX BANDAGE' : 'HEALER : BANDAGE'; color = '#69db7c'; }
+  } else if (use && use.r === 'figh') {
+    text = isFake(net.myId) ? 'FAUX FIGHTER' : 'FIGHTER : FRAPPE LE MONSTRE'; color = '#ff6b6b';
   } else if (use && use.r === 'ninj') {
     color = '#b197fc';
     if (isFake(net.myId)) text = 'FAUX NINJA';
@@ -4315,7 +4383,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updateScream(); updateRoles(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
+  updateShiftSize(); updateScream(); updateRoles(now, dt); updatePunch(now, dt); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -4756,7 +4824,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 63;
+const GAME_VERSION = 64;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -5057,7 +5125,7 @@ if (DEMO) Object.assign(window.dbg, { net, remotes, pressKey, joinRoom, applyMyL
   canShift, myVote, campPads, drawAntreBoard, goAntre, rig, MAP4, applyModeUI });
 if (BEHEAD_DEMO) { applyMyLook('big'); phys.S.rig.set(DUMMY.pos[0] - 0.3, 0, DUMMY.pos[2] + 0.8); }
 if (DEMO) window.rumbleLog = [];
-if (DEMO) { Object.assign(window.dbg, { TAG, net, ME, waves, waveUni, PCFG, avatarSize: () => playerSize, offer: () => offer.map(c => c.r), remotes, handMeshes, camera, scene, takeTool, shoot, pickRole, hipOf, healArms, rolePanel, corpseMeshes, setTool: i => { toolHand = i; }, tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
+if (DEMO) { Object.assign(window.dbg, { punched: () => Math.max(0, punchedUntil - performance.now()), bonesOf: r => r.av.crawler && r.av.crawler.bones, TAG, net, ME, waves, waveUni, PCFG, avatarSize: () => playerSize, offer: () => offer.map(c => c.r), remotes, handMeshes, camera, scene, takeTool, shoot, pickRole, hipOf, healArms, rolePanel, corpseMeshes, setTool: i => { toolHand = i; }, tryGrab, releaseGrab, loseMyHead, blackout, tryGrabHead, popHead, headInfo, startRagdoll, floorUnder, solids, phys, DUMMY_CFG, armless, myArmGone, playerArmDistance,
   pullArm, ripArm, clearTear, makeTear, updateTear, removeTear, stretchHead, unstretchHead, get dummyTete() { return dummyTete; }, dummy, drops, splats });
   Object.defineProperty(window.dbg, 'deadUntil', { get: () => deadUntil }); Object.defineProperty(window.dbg, 'carriedBy', { get: () => carriedBy }); Object.defineProperty(window.dbg, 'dummyTete', { get: () => dummyTete }); }
 if (RIP_DEMO) phys.S.rig.set(DUMMY.pos[0] - 0.82, 0, DUMMY.pos[2] + 1.37);   // le joueur juste devant le mannequin
