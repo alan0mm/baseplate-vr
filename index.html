@@ -31,7 +31,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createPhysics, CFG, createProp, ARM_CFG, PROP_CFG, deepestIn } from './physics.js?v=33';   // toute la physique (testée dans test.html)
 import { clone as cloneModel } from 'three/addons/utils/SkeletonUtils.js';
-import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=37'; // la carte, le mannequin, l'ordinateur, les portails
+import { LEVEL, DUMMY, KEYPAD, KEYBOARD, MODE_DESK, SKIN_DESK, BOARD, PORTALS, PORTAL_BLOCKS, MAP2, MAP3, MAP4, MAP5, MAP6, CAMP, MAP_K, INVISIBLE, solidOf } from './level.js?v=38'; // la carte, le mannequin, l'ordinateur, les portails
 import { createNet } from './net.js?v=27';          // le multijoueur
 
 // police pixelisée pour tous les textes ; on l'attend (2 s max) avant de dessiner les écrans et touches
@@ -405,6 +405,14 @@ const handMeshes = grips.map(() => {
   return m;
 });
 
+// ---------- Mes victoires : gardées sur le casque (elles ne repartent pas à 0 quand on quitte ou change de salle) ----------
+const MONSTER_UNLOCK = 20;             // victoires en monstre pour débloquer la Gueule au lobby
+const OLD_UNLOCK = 40;                 // … et l'ancien gros monstre
+const SKIN_NAMES = { new: 'MINI', gueule: 'GUEULE', old: 'GROS' };
+const unlockedSkins = () => ['new', ...(WINS.m >= MONSTER_UNLOCK ? ['gueule'] : []), ...(WINS.m >= OLD_UNLOCK ? ['old'] : [])];
+const WINS = (() => { let w = null; try { w = JSON.parse(localStorage.getItem('bpvr-wins') || 'null'); } catch (e) { } return { w: 0, m: 0, skin: 'new', ...(w || {}) }; })();
+function saveWins() { try { localStorage.setItem('bpvr-wins', JSON.stringify(WINS)); } catch (e) { } }
+function addWin(asMonster) { WINS.w++; if (asMonster) WINS.m++; saveWins(); if (typeof drawSkinBtn === 'function') drawSkinBtn(); }
 // ---------- Qui je suis (nom et couleur, gardés d'une visite à l'autre) ----------
 const COLORS = ['#e04a4a', '#e0973a', '#e0d03a', '#4ac25a', '#3ab8e0', '#4a6ae0', '#a04ae0', '#e04aa8', '#ffffff', '#5a4636'];
 const ME = (() => {
@@ -484,11 +492,13 @@ function lavaTexture() {
 const IT_COLOR = '#ff7b00';    // la couleur du « chat » (mode tag)
 // l'apparence : 'base' (ta couleur, taille normale) ou 'big' (grand et rouge)
 const BIG_SIZE = 1.6;
+const SMALL_MONSTER = 0.45;            // le nouveau monstre est petit (le joueur aussi rétrécit)
+function monsterSize(skin) { const tp = crawlerTemplateFor(skin); return tp && tp === crawlerTemplate2 ? SMALL_MONSTER : tp && tp === crawlerTemplate3 ? 1 : BIG_SIZE; }
 const SHIFT_SIZE = 1.15;               // le shapeshifter déguisé en singe : un peu plus grand que la normale
 function setLook(av, look, color) {
   const big = look === 'big';
   av.look = look;
-  av.size = big ? BIG_SIZE : look === 'disg' ? SHIFT_SIZE : 1;
+  av.size = big ? monsterSize(av === avatar ? WINS.skin : av.skin) : look === 'disg' ? SHIFT_SIZE : 1;
   av.root.scale.setScalar(AVATAR_SCALE * av.size);
   av.balls.forEach(b => b.scale.setScalar(1));                 // les mains-boules grandissent avec le gorille (comme la physique)
   // le pelage prend la couleur du joueur ; le visage, le ventre et les mains (peau claire) ne changent pas
@@ -496,8 +506,10 @@ function setLook(av, look, color) {
   if (av.it) tintGorilla(av.root, '#ffffff', 1, 0, lavaTexture());   // mode tag : le chat est en lave (orange vif)
   else tintGorilla(av.root, big ? '#ff1a1a' : color, big ? 0.85 : 0.45);
   // le grand monstre, c'est la créature de Lisandro (si elle est chargée ; sinon le grand gorille rouge)
-  const crawl = big && !!crawlerTemplate;
-  if (crawl && !av.crawler) av.crawler = makeCrawler(av === avatar);
+  const crawl = big && !!(crawlerTemplate || crawlerTemplate2);
+  const want = crawlerTemplateFor(av === avatar ? WINS.skin : av.skin);          // le monstre choisi (nouveau / ancien)
+  if (crawl && av.crawler && av.crawler.tpl !== want) { scene.remove(av.crawler.root); av.crawler = null; }
+  if (crawl && !av.crawler) { av.crawler = makeCrawler(av === avatar, want); av.crawler.tpl = want; }
   av.crawlerOn = crawl;
   if (av.crawler) av.crawler.root.visible = crawl;
   av.root.visible = !crawl;
@@ -510,6 +522,15 @@ const CRAWLER_SCALE = 1.05 / BIG_SIZE;                     // × la taille du jo
 const CRAWLER_HIPS_UP = 0.62;                              // hauteur des hanches (le pivot quand il se penche)
 const CRAWLER_TO_HIPS = new THREE.Vector3(0, 2.37 - 0.62, 1.236 + 1.35);   // des hanches aux yeux
 const CRAWLER_R = CRAWLER_TO_HIPS.length(), CRAWLER_PHI = Math.atan2(CRAWLER_TO_HIPS.z, CRAWLER_TO_HIPS.y);
+// les réglages de chaque monstre (où sont ses yeux, ses hanches, sa taille)
+const crawlerCfg = (eyes, hips, scale, eyeX, light) => { const to = eyes.clone().sub(hips); return { EYES: eyes, SCALE: scale, HIPS_UP: hips.y, TO_HIPS: to, R: to.length(), PHI: Math.atan2(to.z, to.y), eyeX, light }; };
+const CFG_OLD = crawlerCfg(CRAWLER_EYES, new THREE.Vector3(0, 0.62, -1.35), CRAWLER_SCALE, 0.14, new THREE.Vector3(0, 2.3, 1.7));
+// le nouveau monstre (Mini_Monstre) : petit dans Blender (0,8 m), agrandi pour avoir les yeux à la même hauteur que l'ancien
+const CFG_NEW = crawlerCfg(new THREE.Vector3(0, 0.68, 0.16), new THREE.Vector3(0, 0.25, -0.03), 1.9, 0.04, new THREE.Vector3(0, 0.66, 0.32));
+CFG_NEW.glow = false;                 // pas d'yeux qui brillent
+// la Gueule : 1,5 m dans Blender, gardée à sa taille ; une langue de 4 os qui pend (avec la gravité)
+const CFG_GUEULE = crawlerCfg(new THREE.Vector3(0, 1.3, 0.3), new THREE.Vector3(0, 0.46, -0.08), 1.0, 0.1, new THREE.Vector3(0, 1.2, 0.5));
+CFG_GUEULE.glow = false;
 const _qb = new THREE.Quaternion();
 // le haut du sol (blocs) sous un point
 function groundAt(p, s) {
@@ -520,14 +541,57 @@ function groundAt(p, s) {
   }
   return g === -Infinity ? p.y - 2.5 * s : g;
 }
-let crawlerTemplate = null;
+let crawlerTemplate = null;          // l'ancien monstre (après 20 victoires en monstre)
+let crawlerTemplate2 = null;         // le nouveau monstre (celui de base)
+let crawlerTemplate3 = null;         // la Gueule (après 20 victoires en monstre)
+function crawlerTemplateFor(skin) { return skin === 'old' && crawlerTemplate ? crawlerTemplate : skin === 'gueule' && crawlerTemplate3 ? crawlerTemplate3 : (crawlerTemplate2 || crawlerTemplate); }
+function applySkin() { if (ME.look === 'big') applyMyLook('big'); }
 new GLTFLoader().load('crawler.glb?v=1', gltf => {
   crawlerTemplate = gltf.scene;
   const avs = [avatar, ...[...remotes.values()].map(r => r.av)];
   avs.forEach(av => { if (av && av.look === 'big') setLook(av, 'big', av.color); });
 }, undefined, err => console.warn('crawler.glb non chargé : le monstre reste un grand gorille', err));
 
-const EYE_GEO = new THREE.SphereGeometry(0.04, 10, 8);
+new GLTFLoader().load('monstre.glb?v=1', gltf => {     // le nouveau monstre (de base)
+  crawlerTemplate2 = gltf.scene;
+  if (ME.look === 'big') applyMyLook('big');            // (il est petit : ma taille change)
+  const avs = [avatar, ...[...remotes.values()].map(r => r.av)];
+  avs.forEach(av => { if (av && av.look === 'big') setLook(av, 'big', av.color); });
+}, undefined, err => console.warn('monstre.glb non chargé : on garde l\'ancien monstre', err));new GLTFLoader().load('gueule.glb?v=1', gltf => {      // la Gueule (20 victoires en monstre)
+  crawlerTemplate3 = gltf.scene;
+  if (ME.look === 'big') applyMyLook('big');
+  remotes.forEach(r => { if (r.av.look === 'big') setLook(r.av, 'big', r.av.color); });
+}, undefined, err => console.warn('gueule.glb non chargé', err));
+// la langue de la Gueule pend et ballotte : une chaîne de 5 points avec de la gravité, les os suivent les points
+const _tgv = new THREE.Vector3(), _tq = new THREE.Quaternion(), TONGUE_TIP = new THREE.Vector3(0, 0.17, 0);
+function poseTongue(c) {
+  const T = c.tongue, now = performance.now(), dt = Math.min(0.05, T.t ? (now - T.t) / 1000 : 0.016);
+  T.t = now;
+  c.root.updateMatrixWorld(true);
+  const wp = b => b.getWorldPosition(new THREE.Vector3());
+  const tipOf = () => T.bones[3].localToWorld(TONGUE_TIP.clone());
+  const rest = [...T.bones.map(wp), tipOf()];
+  const sc = c.root.scale.x;
+  if (!T.pts) { T.pts = rest.map(p => p.clone()); T.prev = rest.map(p => p.clone()); T.lens = rest.slice(1).map((p, i) => p.distanceTo(rest[i]) / sc); }
+  T.pts[0].copy(rest[0]); T.prev[0].copy(rest[0]);
+  for (let i = 1; i < 5; i++) {
+    const p = T.pts[i], v = _tgv.subVectors(p, T.prev[i]).multiplyScalar(0.94);
+    T.prev[i].copy(p);
+    p.add(v); p.y -= 9.8 * dt * dt;
+    p.lerp(rest[i], 0.08);                          // un peu de raideur : elle garde à peu près sa forme
+  }
+  for (let k = 0; k < 3; k++) for (let i = 1; i < 5; i++) {
+    const d = _tgv.subVectors(T.pts[i], T.pts[i - 1]), L = T.lens[i - 1] * sc;
+    T.pts[i].copy(T.pts[i - 1]).addScaledVector(d.normalize(), L);
+  }
+  for (let i = 0; i < 4; i++) {
+    const b = T.bones[i];
+    b.updateWorldMatrix(true, false);
+    const h = wp(b), cur = (i < 3 ? wp(T.bones[i + 1]) : tipOf()).sub(h).normalize();
+    const want = T.pts[i + 1].clone().sub(T.pts[i]).normalize();
+    turnBoneWorld(b, _tq.setFromUnitVectors(cur, want));
+  }
+}const EYE_GEO = new THREE.SphereGeometry(0.04, 10, 8);
 const EYE_MAT = new THREE.MeshBasicMaterial({ color: 0xff3a22, fog: false });
 let eyeHalo = null;
 function eyeHaloMat() {
@@ -539,8 +603,9 @@ function eyeHaloMat() {
   eyeHalo = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true });
   return eyeHalo;
 }
-function makeCrawler(me) {
-  const root = cloneModel(crawlerTemplate);
+function makeCrawler(me, tpl = crawlerTemplate) {
+  const K = tpl === crawlerTemplate2 ? CFG_NEW : tpl === crawlerTemplate3 ? CFG_GUEULE : CFG_OLD;
+  const root = cloneModel(tpl);
   const bones = {};
   root.traverse(o => {
     if (o.isBone) bones[o.name.replace(/\./g, '')] = o;   // (« UpperArm.L » devient « UpperArmL » au chargement)
@@ -566,18 +631,21 @@ function makeCrawler(me) {
     pts: null, prev: null, t: 0,
   } : null;
   // les yeux brillent : une petite boule rouge sur chaque œil, un halo autour, et une lumière rouge devant la tête
-  if (bones.Head) {
-    [-0.14, 0.14].forEach(x => {
-      const p = bones.Head.worldToLocal(new THREE.Vector3(x, 2.37, 1.25));
+  if (bones.Head && K.glow !== false) {
+    [-K.eyeX, K.eyeX].forEach(x => {
+      const p = bones.Head.worldToLocal(new THREE.Vector3(x, K.EYES.y, K.EYES.z + 0.01));
       const eye = new THREE.Mesh(EYE_GEO, EYE_MAT); eye.position.copy(p); bones.Head.add(eye);
       const halo = new THREE.Sprite(eyeHaloMat()); halo.position.copy(p); halo.scale.setScalar(0.5); bones.Head.add(halo);
     });
     const light = new THREE.PointLight(0xff2a1a, 3, 8, 1.6);
-    light.position.copy(bones.Head.worldToLocal(new THREE.Vector3(0, 2.3, 1.7)));
+    light.position.copy(bones.Head.worldToLocal(K.light.clone()));
     bones.Head.add(light);
   }
   // en vue à la 1re personne, la tête (et la mâchoire, les dents, les yeux) disparaît : la caméra est dedans
   if (me && bones.Head) bones.Head.scale.setScalar(0.001);
+  if (me && bones.Jaw) bones.Jaw.scale.setScalar(0.001);          // (sa langue part avec : le monstre ne la voit pas)
+  const tongueBones = ['Langue1', 'Langue2', 'Langue3', 'Langue4'].map(n => bones[n]);
+  const tongue = !me && tongueBones.every(Boolean) ? { bones: tongueBones, pts: null, prev: null, lens: null, t: 0 } : null;
   // dans quel sens tourner la mâchoire pour l'ouvrir (vers le bas)
   let jawSign = 1;
   if (bones.Jaw) {
@@ -588,7 +656,7 @@ function makeCrawler(me) {
     jawSign = y1 < y0 ? 1 : -1;
   }
   scene.add(root);
-  return { root, bones, rest, tail, jawSign, arm: { G: arm('L'), D: arm('R') } };
+  return { root, bones, rest, tail, tongue, jawSign, cfg: K, arm: { G: arm('L'), D: arm('R') } };
 }
 
 // tourne un os de q (rotation en monde)
@@ -646,7 +714,7 @@ function poseTail(c, s) {
 }
 
 function poseCrawler(av, headPos, headQuat, hands) {
-  const c = av.crawler, s = CRAWLER_SCALE * (av.size || 1);
+  const c = av.crawler, K = c.cfg, s = K.SCALE * (av.size || 1);
   c.rest.forEach((q, b) => b.quaternion.copy(q));
   const look = new THREE.Vector3(0, 0, -1).applyQuaternion(headQuat);
   const fwd = look.clone().setY(0);
@@ -654,12 +722,12 @@ function poseCrawler(av, headPos, headQuat, hands) {
   fwd.normalize();
   const right = new THREE.Vector3().crossVectors(fwd, Y_AXIS).normalize();
   // quand le joueur se baisse, la créature penche l'avant du corps (les hanches restent au sol) au lieu de s'enfoncer
-  const ground = Math.max(groundAt(headPos, s), groundAt(headPos.clone().addScaledVector(fwd, -CRAWLER_TO_HIPS.z * s), s));
-  const H = (headPos.y - ground) / s - CRAWLER_HIPS_UP;   // hauteur des yeux au-dessus des hanches voulue (unités du modèle)
-  const bend = THREE.MathUtils.clamp(Math.acos(THREE.MathUtils.clamp(H / CRAWLER_R, -1, 1)) - CRAWLER_PHI, -0.3, 0.75);
+  const ground = Math.max(groundAt(headPos, s), groundAt(headPos.clone().addScaledVector(fwd, -K.TO_HIPS.z * s), s));
+  const H = (headPos.y - ground) / s - K.HIPS_UP;   // hauteur des yeux au-dessus des hanches voulue (unités du modèle)
+  const bend = THREE.MathUtils.clamp(Math.acos(THREE.MathUtils.clamp(H / K.R, -1, 1)) - K.PHI, -0.3, 0.75);
   c.root.scale.setScalar(s);
   c.root.quaternion.setFromAxisAngle(Y_AXIS, Math.atan2(fwd.x, fwd.z)).multiply(_qb.setFromAxisAngle(X_AXIS, bend));
-  c.root.position.copy(headPos).sub(CRAWLER_EYES.clone().multiplyScalar(s).applyQuaternion(c.root.quaternion));
+  c.root.position.copy(headPos).sub(K.EYES.clone().multiplyScalar(s).applyQuaternion(c.root.quaternion));
   c.root.updateMatrixWorld(true);
 
 
@@ -668,6 +736,7 @@ function poseCrawler(av, headPos, headQuat, hands) {
   const qp = new THREE.Quaternion().setFromAxisAngle(right, pitch * 0.5);
   if (c.bones.Neck2) turnBoneWorld(c.bones.Neck2, qp);
   if (c.bones.Head) turnBoneWorld(c.bones.Head, qp);
+  if (c.tongue) poseTongue(c);
 
   hands.forEach(({ ball, side, f, gripQ }) => {
     const a = c.arm[side];
@@ -1171,7 +1240,7 @@ let playerSize = 1;
 function applyMyLook(look) {
   ME.look = look;
   const disg = look !== 'big' && iAmShifter();
-  playerSize = look === 'big' ? BIG_SIZE : disg ? SHIFT_SIZE : 1;
+  playerSize = look === 'big' ? monsterSize(WINS.skin) : disg ? SHIFT_SIZE : 1;
   rig.scale.setScalar(playerSize);                              // tout mon espace (tête, mains) grandit
   PCFG.HEAD_RADIUS = CFG.HEAD_RADIUS * playerSize;
   PCFG.BODY_RADIUS = CFG.BODY_RADIUS * playerSize;
@@ -2481,6 +2550,8 @@ function onNet(m) {
     r.t = performance.now();
     r.tgt = m;
     const lk = m.lk === 'big' || m.lk === 'disg' ? m.lk : 'base';
+    const sk = m.ms === 'old' || m.ms === 'gueule' ? m.ms : 'new';
+    if (r.av.skin !== sk) { r.av.skin = sk; if (r.av.look === 'big') setLook(r.av, 'big', String(r.color || '#ffffff')); }
     if (r.av.look !== lk) setLook(r.av, lk, String(r.color || '#ffffff'));
     r.pull = m.pull && /^[GD]$/.test(m.pull.s) && Array.isArray(m.pull.t) ? m.pull : null;
     // il me porte ?
@@ -2531,6 +2602,10 @@ function onNet(m) {
     for (let i = 0; i < 2; i++) if (held[i] && held[i].type === 'body' && held[i].v === from) held[i] = null;
     stunUntil = performance.now() + STUN_MS;
     buzz(1, STUN_MS);
+  } else if (m.t === 'eaten') {                 // un gorille s'est fait manger par la Gueule : il disparaît jusqu'à sa réapparition
+    const r = remotes.get(from);
+    if (r && r.av.root.visible) { bloodBurst(r.head, 140); ripSound(r.head); r.av.root.visible = false; halved.push({ av: r.av, until: performance.now() + RESPAWN_DELAY + 300 }); }
+    for (let i = 0; i < 2; i++) if (held[i] && held[i].v === from) held[i] = null;
   } else if (m.t === 'split') {
     // quelqu'un a coupé un gorille en deux (peut-être moi !)
     if (typeof m.id !== 'string' || !/^split-/.test(m.id) || findThing(m.id + '-u') || !Array.isArray(m.d)) return;
@@ -2591,7 +2666,7 @@ setInterval(() => {
   if (!net.online()) return;
   const msg = {
     t: 's', n: ME.name, c: ME.color,
-    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : playerSize === SHIFT_SIZE ? 'disg' : 'base', lp: myLamp ? 1 : 0,
+    h: r3(myHead()), hq: r3(camera.quaternion), lk: ME.look === 'big' ? 'big' : playerSize === SHIFT_SIZE ? 'disg' : 'base', lp: myLamp ? 1 : 0, wn: WINS.w, ms: WINS.skin,
     v: r3(sentVel()),              // ma vitesse : les autres devinent où je suis entre deux messages
     hands: myHands().map(h => ({ s: h.side, p: r3(h.ball), q: r3(h.gripQ), f: h.f })),
     hold: [], pull: null,
@@ -2752,7 +2827,7 @@ function statOf(id) {
   return TAG.stats.get(id);
 }
 function scoreList() {
-  return roomIds().map(id => { const s = statOf(id); return [nameOf(id), id === net.myId ? ME.color : (remotes.get(id)?.color || '#fff'), s.tags, Math.round(s.best / 1000), s.wins]; })
+  return roomIds().map(id => { const s = statOf(id); return [nameOf(id), id === net.myId ? ME.color : (remotes.get(id)?.color || '#fff'), s.tags, Math.round(s.best / 1000), id === net.myId ? WINS.w : (Number(remotes.get(id)?.tgt?.wn) || s.wins)]; })
     .sort((a, b) => b[2] - a[2] || b[4] - a[4] || b[3] - a[3]).slice(0, 10);
 }
 function sendTagState(now) {
@@ -2835,6 +2910,7 @@ function applyTagState(m) {
   }
   if (TAG.mode === 'infection' && TAG.phase === 'end' && tagSeen.phase !== 'end') {
     tagSound('end');
+    if (TAG.win === 'surv' && !iAmIt()) addWin(false);
     if (TAG.win === 'surv') toast(iAmIt() ? 'TEMPS FINI : LES SURVIVANTS GAGNENT' : 'TU AS SURVECU ! TU GAGNES', iAmIt() ? '#ffd43b' : '#69db7c', 3500);
     else toast('MANCHE FINIE ! LES CHATS GAGNENT', '#ffd43b', 3500);
   }
@@ -2921,6 +2997,7 @@ function monsterAnnounce() {
   if (TAG.phase === 'end' && tagSeen.phase !== 'end') {
     tagSound('end');
     const who = shape && monster !== net.myId ? ' (LE SHAPESHIFTER ETAIT ' + nameOf(monster) + ')' : '';
+    if (TAG.win === 'monster' ? iAmMonster() : (!iAmMonster() && !TAG.dead.has(net.myId) && inRound())) addWin(TAG.win === 'monster');
     if (TAG.win === 'monster') toast((iAmMonster() ? 'TU AS GAGNE ! TOUT LE MONDE EST MORT' : 'LE MONSTRE A GAGNE ! ON REFAIT') + who, '#ffd43b', 4000);
     else toast((iAmMonster() || TAG.dead.has(net.myId) || !inRound() ? 'TEMPS FINI : LES GORILLES ONT SURVECU' : 'TU AS SURVECU ! TU GAGNES') + who, '#69db7c', 4000);
   }
@@ -3365,6 +3442,27 @@ function updateLamp() {
     b.position.copy(h.ball); b.lookAt(h.ball.clone().add(d));
   });
 }
+// ---------- La Gueule mange les gorilles : en les portant jusqu'à sa bouche, ou en leur fonçant dessus ----------
+const EAT_SPEED = 3.5;                  // m/s : assez vite pour avaler en fonçant
+function updateEaten() {
+  const now = performance.now();
+  remotes.forEach(r => { const dt = r._eatT ? (now - r._eatT) / 1000 : 0; r._sp = dt > 0 && r._eatP ? r._eatP.distanceTo(r.head) / dt : 0; r._eatP = r.head.clone(); r._eatT = now; });
+  if (deadUntil || TAG.mode !== 'monster' || TAG.phase !== 'play' || iAmMonster() || TAG.dead.has(net.myId) || now < TAG.graceUntil) return;
+  const me = myHead();
+  for (const [id, r] of remotes) {
+    if (!TAG.it.has(id) || !r.av.crawlerOn || !r.av.crawler || r.av.crawler.cfg !== CFG_GUEULE) continue;
+    const c = r.av.crawler, s = c.cfg.SCALE * (r.av.size || 1);
+    const mouth = (c.bones.Jaw || c.bones.Head).getWorldPosition(new THREE.Vector3());
+    const carried = carriedBy && carriedBy.from === id;
+    if ((carried && mouth.distanceTo(me) < 0.5 * s) || (r._sp > EAT_SPEED && (mouth.distanceTo(me) < 0.7 * s || r.head.distanceTo(me) < 0.7 * s))) {
+      net.send({ t: 'eaten', v: net.myId });
+      bloodBurst(me, 140); ripSound(me);
+      carriedBy = null;
+      loseMyHead();
+      return;
+    }
+  }
+}
 const STRUGGLE_HITS = 3, STRUGGLE_TIME = 5000, STUN_MS = 250;     // (plus facile : 3 coups en 5 s)
 let struggleHits = [], escapedUntil = 0, stunUntil = 0;
 const strHand = [null, null], strTouch = [false, false];
@@ -3406,7 +3504,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updatePing(); updateLamp(); updateDecor(dt);
+  updateShiftSize(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -3565,6 +3663,36 @@ const BTN_W = 0.42, BTN_L = 0.3, BTN_Y = 0.035;
   keys.push({ label, mesh, down: 0, slant: true });
 });
 modePanel.updateMatrixWorld(true);
+// ---------- Le choix du monstre (à gauche du pupitre des modes) : le nouveau monstre de base, l'ancien après 20 victoires en monstre ----------
+const skinPanel = new THREE.Group();
+skinPanel.position.set(SKIN_DESK.x, SKIN_DESK.top + Math.sin(SLANT) * 0.36 / 2 + 0.02, SKIN_DESK.z - 0.05);
+skinPanel.rotation.x = SLANT;
+scene.add(skinPanel);
+{
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.03, 0.4), new THREE.MeshStandardMaterial({ color: 0x3b3b46 }));
+  board.castShadow = board.receiveShadow = true;
+  skinPanel.add(board);
+}
+const skinBtn = (() => {
+  const geo = new THREE.BoxGeometry(BTN_W, 0.04, BTN_L);
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < 24; i++) if (Math.floor(i / 4) !== 2) uv.setXY(i, 0.5, 0.05);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial());
+  mesh.position.set(0, BTN_Y, 0);
+  skinPanel.add(mesh);
+  keys.push({ label: 'SKIN MONSTRE', mesh, down: 0, slant: true });
+  return mesh;
+})();
+function drawSkinBtn() {
+  const open = WINS.m >= MONSTER_UNLOCK, next = WINS.m < MONSTER_UNLOCK ? MONSTER_UNLOCK : WINS.m < OLD_UNLOCK ? OLD_UNLOCK : 0;
+  const lines = ['MONSTRE :', SKIN_NAMES[WINS.skin] || 'MINI', next ? WINS.m + ' / ' + next : 'TOUT DEBLOQUE'];
+  skinBtn.material.map?.dispose();
+  skinBtn.material.map = modeTexture(lines, open ? '#5f3dc4' : '#495057');
+  skinBtn.material.needsUpdate = true;
+}
+drawSkinBtn();
+skinPanel.updateMatrixWorld(true);
+
 // une main appuie sur un bouton du pupitre : on regarde la main « dans le repère du bouton »
 const _kl = new THREE.Vector3();
 function slantHit(k, p) {
@@ -3817,7 +3945,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 49;
+const GAME_VERSION = 53;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -3934,6 +4062,7 @@ function pressKey(label) {
   else if (label === 'OPTION 1') { if (canPickLook()) applyMyLook('base'); }   // seulement tout seul en Be the monster
   else if (label === 'OPTION 2') { if (canPickLook()) applyMyLook('big'); }
   else if (label === 'MODE MONSTER') { pickedMode = 'monster'; applyModeUI(); }
+  else if (label === 'SKIN MONSTRE') { const u = unlockedSkins(); if (u.length > 1) { WINS.skin = u[(u.indexOf(WINS.skin) + 1) % u.length]; saveWins(); drawSkinBtn(); applySkin(); } }
   else if (label === 'MODE INFECTION') { pickedMode = 'infection'; applyModeUI(); }
   else if (label === 'QUITTER') { if (TAG.mode === 'monster') quitMonster(); }   // (tests : comme taper le bouton rouge du camp)
   else if (label.startsWith('VOTE ')) { const o = campPads.flatMap(p => [p.m, p.v]).find(x => 'VOTE ' + x.val.toUpperCase() === label); if (o) myVote(o.kind, o.val); }   // (tests : comme marcher sur une dalle)

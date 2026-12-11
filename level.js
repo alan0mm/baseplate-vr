@@ -454,6 +454,10 @@ add(BOARD.x, (BOARD.y - BOARD.h / 2) / 2, BOARD.z - 0.08, 0.12, BOARD.y - BOARD.
 export const MODE_DESK = { x: -3.75, z: -2.3, top: 0.75, width: 0.9, size: 0.7 };
 add(MODE_DESK.x, MODE_DESK.top / 2, MODE_DESK.z, MODE_DESK.width, MODE_DESK.top, MODE_DESK.size, PINK);
 
+// ---------- Le petit bureau du choix du monstre (à gauche du pupitre des modes) ----------
+export const SKIN_DESK = { x: -4.85, z: -2.3, top: 0.75, width: 0.6, size: 0.6 };
+add(SKIN_DESK.x, SKIN_DESK.top / 2, SKIN_DESK.z, SKIN_DESK.width, SKIN_DESK.top, SKIN_DESK.size, PINK);
+
 export function solidOf([cx, cy, cz, sx, sy, sz], V3) {
   return { min: new V3(cx - sx / 2, cy - sy / 2, cz - sz / 2), max: new V3(cx + sx / 2, cy + sy / 2, cz + sz / 2) };
 }
