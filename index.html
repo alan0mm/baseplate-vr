@@ -499,6 +499,7 @@ const MINI_ARMS = 1.7, MINI_SPEED = 2.6, MINI_JUMP = 1.5;   // le Mini : bras bi
 function monsterSize(skin) { const tp = crawlerTemplateFor(skin); return tp && tp === crawlerTemplate2 ? SMALL_MONSTER : tp && tp === crawlerTemplate3 ? 1 : BIG_SIZE; }
 const SHIFT_SIZE = 1.15;               // le shapeshifter déguisé en singe : un peu plus grand que la normale
 function setLook(av, look, color) {
+  xrayOff(av);
   const big = look === 'big';
   av.look = look;
   av.size = big ? monsterSize(av === avatar ? WINS.skin : av.skin) : look === 'disg' ? SHIFT_SIZE : 1;
@@ -516,6 +517,19 @@ function setLook(av, look, color) {
   av.crawlerOn = crawl;
   if (av.crawler) av.crawler.root.visible = crawl;
   av.root.visible = !crawl;
+}
+
+// ---------- Vue à travers les murs (le cri de la Gueule) : le gorille devient une silhouette rouge ----------
+const XRAY_MAT = new THREE.MeshBasicMaterial({ name: 'xray', color: 0xff2b2b, transparent: true, opacity: 0.75, depthTest: false, depthWrite: false, fog: false });
+function xrayOn(av) {
+  if (av.xray) return;
+  av.xray = [];
+  av.root.traverse(o => { if (o.isMesh) { av.xray.push([o, o.material, o.renderOrder]); o.material = XRAY_MAT; o.renderOrder = 15; } });
+}
+function xrayOff(av) {
+  if (!av || !av.xray) return;
+  av.xray.forEach(([o, mat, order]) => { o.material = mat; o.renderOrder = order; });
+  av.xray = null;
 }
 
 // ---------- Le monstre de Lisandro (crawler.glb) ----------
@@ -2179,6 +2193,7 @@ function applyCarry(S, dt) {
 }
 // la tête devient un objet : une copie de la tête là où elle était, et l'originale disparaît
 function popHead(tete, id) {
+  remotes.forEach(r => xrayOff(r.av));
   const { c, r } = headInfo(tete);
   const clone = tete.clone(true);
   clone.traverse(o => { if (o.isMesh) { o.visible = true; o.frustumCulled = false; } });
@@ -2243,6 +2258,7 @@ function playerArmDistance(av, side, p) {
 function ripPlayerArm(v, side, id) {
   const av = playerAv(v);
   if (!av) return null;
+  xrayOff(av);
   const a = av.arm[side];
   if (!a.upper.visible) return null;
   const s = av.size || 1;
@@ -2521,6 +2537,12 @@ function allowMsg(m, from) {
     case 'behead': return isMine(m, 'head', from) && isPQ(m) && mayHurt(from, m.v);
     case 'parm': return isMine(m, 'parm', from) && isPQ(m) && mayHurt(from, m.v);
     case 'split': return isMine(m, 'split', from) && isNums(m.d, 3) && mayHurt(from, m.v);
+    case 'scream': {                                   // la Gueule crie (au plus toutes les 50 s)
+      const r = remotes.get(from), now = performance.now();
+      if (!r || TAG.mode !== 'monster' || TAG.phase !== 'play' || !TAG.it.has(from) || now - (r.screamAt ?? -1e9) < 50000) return false;
+      r.screamAt = now;
+      return true;
+    }
     case 'escape': case 'eaten': case 'tagreq': case 'died': case 'mvote': return true;
     default: return false;
   }
@@ -2665,6 +2687,9 @@ function onNet(m) {
     const r = remotes.get(from);
     if (r && r.av.root.visible) { bloodBurst(r.head, 140); ripSound(r.head); r.av.root.visible = false; halved.push({ av: r.av, until: performance.now() + RESPAWN_DELAY + 300 }); }
     for (let i = 0; i < 2; i++) if (held[i] && held[i].v === from) held[i] = null;
+  } else if (m.t === 'scream') {                // la Gueule crie : tout le monde l'entend
+    const r = remotes.get(from);
+    if (r) { screamSound(r.head); buzz(0.6, 500); }
   } else if (m.t === 'split') {
     // quelqu'un a coupé un gorille en deux (peut-être moi !)
     if (typeof m.id !== 'string' || !/^split-/.test(m.id) || findThing(m.id + '-u') || !Array.isArray(m.d)) return;
@@ -3160,7 +3185,7 @@ const toastCanvas = document.createElement('canvas');
 toastCanvas.width = 1024; toastCanvas.height = 128;
 const toastTex = new THREE.CanvasTexture(toastCanvas);
 const toastMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.15),
-  new THREE.MeshBasicMaterial({ map: toastTex, transparent: true, depthTest: false, depthWrite: false }));
+  new THREE.MeshBasicMaterial({ map: toastTex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
 toastMesh.position.set(0, 0.12, -1.3);
 toastMesh.renderOrder = 20;
 toastMesh.visible = false;
@@ -3269,8 +3294,9 @@ const IT_SPEED = 1.12, IT_WALL_GRIP = 1.5;
 function applyItBoost() {
   const boost = iAmIt() || (!!net.myId && lastSurvivorId() === net.myId);   // le chat (Infection) ou le dernier survivant (Monster)
   const mini = ME.look === 'big' && playerSize === SMALL_MONSTER;
-  PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1) * (mini ? MINI_JUMP : 1);
-  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1) * (mini ? MINI_SPEED : 1);
+  const cri = screaming();               // la Gueule qui crie : beaucoup plus rapide
+  PCFG.JUMP_MULT = CFG.JUMP_MULT * (boost ? IT_SPEED : 1) * (mini ? MINI_JUMP : 1) * (cri ? SCREAM_JUMP : 1);
+  PCFG.MAX_SPEED = CFG.MAX_SPEED * playerSize * (boost ? IT_SPEED : 1) * (mini ? MINI_SPEED : 1) * (cri ? SCREAM_SPEED : 1);
   PCFG.WALL_GRIP_TIME = boost ? IT_WALL_GRIP : CFG.WALL_GRIP_TIME;
 }
 // le temps qui reste : une annonce à 1 min, 30 s et 10 s ; le tableau et l'écran se remettent à jour chaque seconde
@@ -3442,7 +3468,7 @@ const pingMat = (() => {
 const pingMarks = [];
 function updatePing() {
   const now = performance.now();
-  const on = TAG.mode === 'monster' && TAG.phase === 'play' && iAmMonster() && !deadUntil;
+  const on = TAG.mode === 'monster' && TAG.phase === 'play' && iAmMonster() && !deadUntil && !iAmGueule();   // (la Gueule a son cri à la place)
   if (!on) { pingAt = 0; pingUntil = 0; }
   else if (!pingAt) pingAt = now + PING_EVERY;
   else if (now >= pingAt) {
@@ -3456,10 +3482,10 @@ function updatePing() {
       o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.6);
     } catch (e) { }
   }
-  const show = [];
-  if (now < pingUntil) remotes.forEach((r, id) => { if (!TAG.it.has(id) && !TAG.dead.has(id) && r.av.root.visible) show.push(r.head); });
+  const show = [], cri = screaming();
+  if (now < pingUntil || cri) remotes.forEach((r, id) => { if (!TAG.it.has(id) && !TAG.dead.has(id) && r.av.root.visible) show.push(r.head); });
   while (pingMarks.length < show.length) { const s = new THREE.Sprite(pingMat); s.renderOrder = 20; scene.add(s); pingMarks.push(s); }
-  const cam = camera.getWorldPosition(new THREE.Vector3()), k = 1 - Math.max(0, (now - (pingUntil - PING_SHOW)) / PING_SHOW);
+  const cam = camera.getWorldPosition(new THREE.Vector3()), k = cri ? 1 : 1 - Math.max(0, (now - (pingUntil - PING_SHOW)) / PING_SHOW);
   pingMarks.forEach((s, i) => {
     s.visible = i < show.length;
     if (!s.visible) return;
@@ -3468,6 +3494,102 @@ function updatePing() {
     s.scale.set(sc, sc, 1);
     s.material.opacity = Math.min(1, k * 2);
   });
+}
+
+// ---------- LA GUEULE : elle ne voit presque rien… sauf quand elle CRIE ----------
+// A (manette droite) : pendant 15 s elle voit tout (et les gorilles à travers les murs) et va beaucoup plus vite.
+// Après le cri, il faut attendre 45 s. La barre en bas de l'écran montre où ça en est.
+const SCREAM_TIME = 15000, SCREAM_COOLDOWN = 45000;
+const SCREAM_JUMP = 1.5, SCREAM_SPEED = 1.8;     // force des élans et vitesse max pendant le cri
+const BLIND_NEAR = 0.3, BLIND_FAR = 3.5;         // m : jusqu'où elle voit sans crier
+let screamUntil = 0, screamReadyAt = 0, screamWas = false, screamRound = '', blindOn = false;
+// je suis la Gueule (en manche, ou tout seul dans la salle pour s'entraîner)
+function iAmGueule() {
+  return ME.look === 'big' && WINS.skin === 'gueule' && !deadUntil && TAG.mode === 'monster' && (TAG.phase === 'wait' || (TAG.phase === 'play' && iAmMonster()));
+}
+function screaming() { return performance.now() < screamUntil && iAmGueule(); }
+function gueuleBlind() { return iAmGueule() && !screaming(); }
+function tryScream() {
+  const now = performance.now();
+  if (!iAmGueule() || monsterAsleep() || now < screamReadyAt) return;
+  screamUntil = now + SCREAM_TIME;
+  screamReadyAt = screamUntil + SCREAM_COOLDOWN;
+  screamSound();
+  buzz(1, 800);
+  if (net.online()) net.send({ t: 'scream' });
+}
+// un hurlement grave et rauque (p = d'où il vient ; rien = c'est moi)
+function screamSound(p) {
+  try {
+    const A = ac(), t = A.currentTime, len = 1.8, vol = p ? Math.max(0.15, 1 / (1 + p.distanceTo(myHead()) * 0.06)) : 0.8;
+    const out = A.createGain();
+    out.gain.setValueAtTime(0.0001, t); out.gain.exponentialRampToValueAtTime(0.5 * vol, t + 0.12);
+    out.gain.setValueAtTime(0.5 * vol, t + 1.1); out.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    out.connect(A.destination);
+    [1, 1.52, 2.03].forEach((h, i) => {
+      const o = A.createOscillator(), g = A.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(110 * h, t); o.frequency.exponentialRampToValueAtTime(430 * h, t + 0.35); o.frequency.exponentialRampToValueAtTime(80 * h, t + len);
+      g.gain.value = 0.4 / (i + 1);
+      o.connect(g).connect(out); o.start(t); o.stop(t + len);
+    });
+    const s = A.createBufferSource(), f = A.createBiquadFilter();
+    s.buffer = getNoise(); s.loop = true; f.type = 'bandpass'; f.Q.value = 0.8;
+    f.frequency.setValueAtTime(700, t); f.frequency.exponentialRampToValueAtTime(2200, t + 0.4); f.frequency.exponentialRampToValueAtTime(400, t + len);
+    s.connect(f).connect(out); s.start(t); s.stop(t + len);
+  } catch (e) { /* pas de son */ }
+}
+// la barre du cri, en bas de la vue
+const cryCanvas = document.createElement('canvas');
+cryCanvas.width = 768; cryCanvas.height = 128;
+const cryTex = new THREE.CanvasTexture(cryCanvas);
+const cryHud = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.12),
+  new THREE.MeshBasicMaterial({ map: cryTex, transparent: true, depthTest: false, depthWrite: false, fog: false }));
+cryHud.position.set(0, -0.48, -1.3); cryHud.rotation.x = -0.35;
+cryHud.renderOrder = 21; cryHud.frustumCulled = false; cryHud.visible = false;
+camera.add(cryHud);
+let cryShown = '';
+function drawCry(now) {
+  let text, color, k;
+  if (monsterAsleep()) { text = 'TU DORS ENCORE...'; color = '#868e96'; k = 0; }
+  else if (now < screamUntil) { text = 'CRI : ' + Math.ceil((screamUntil - now) / 1000) + ' S'; color = '#ff4d4d'; k = (screamUntil - now) / SCREAM_TIME; }
+  else if (now < screamReadyAt) { text = 'RECHARGE : ' + Math.ceil((screamReadyAt - now) / 1000) + ' S'; color = '#ffd43b'; k = 1 - (screamReadyAt - now) / SCREAM_COOLDOWN; }
+  else { text = 'CRI PRET : BOUTON A'; color = '#69db7c'; k = 1; }
+  const key = text + Math.round(k * 100);
+  if (key === cryShown) return;
+  cryShown = key;
+  const g = cryCanvas.getContext('2d');
+  g.clearRect(0, 0, 768, 128);
+  g.fillStyle = 'rgba(0,0,0,0.65)'; g.fillRect(0, 0, 768, 128);
+  g.fillStyle = color; g.font = `32px ${PX}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 384, 46);
+  g.fillStyle = '#343a40'; g.fillRect(24, 86, 720, 26);
+  g.fillStyle = color; g.fillRect(24, 86, 720 * THREE.MathUtils.clamp(k, 0, 1), 26);
+  cryTex.needsUpdate = true;
+}
+window.addEventListener('keydown', e => { if (e.code === 'KeyC' && !e.repeat) tryScream(); });   // (sur un PC : touche C)
+function updateScream() {
+  const now = performance.now();
+  // nouvelle manche : le cri est prêt
+  const round = TAG.mode + TAG.round;
+  if (round !== screamRound) { screamRound = round; screamUntil = screamReadyAt = 0; }
+  let down = false;
+  [0, 1].forEach(i => { if (handedness[i] === 'right' && inputSources[i]?.gamepad?.buttons?.[4]?.pressed) down = true; });   // A (manette droite)
+  if (down && !screamWas) tryScream();
+  screamWas = down;
+  // la vue : noire au-delà de quelques mètres, sauf pendant le cri
+  const blind = gueuleBlind();
+  if (blind) {
+    scene.fog.near = BLIND_NEAR; scene.fog.far = BLIND_FAR;
+    scene.fog.color.set(0x000000); scene.background.set(0x000000);
+    sky.visible = false;
+  } else if (blindOn) { sky.visible = true; applySky(skyZone); }
+  blindOn = blind;
+  // les gorilles en vie, à travers les murs
+  const cri = screaming();
+  remotes.forEach((r, id) => { if (cri && !TAG.it.has(id) && !TAG.dead.has(id) && !r.rag) xrayOn(r.av); else xrayOff(r.av); });
+  cryHud.visible = iAmGueule();
+  if (cryHud.visible) drawCry(now);
 }
 
 // ---------- La lampe : B (manette droite) l'allume / l'éteint ; les autres voient le faisceau ----------
@@ -3497,7 +3619,7 @@ function updateLamp() {
   remotes.forEach(r => {
     const h = r.hands.find(x => x.side === 'D'), lit = !!(r.tgt && r.tgt.lp) && !!h && r.av.root.visible !== false;
     if (!lit) { if (r.beam) r.beam.visible = false; return; }
-    const b = beamFor(r); b.visible = true;
+    const b = beamFor(r); b.visible = !gueuleBlind();    // (la Gueule aveugle ne voit pas les lampes de loin)
     const d = LAMP_DIR.clone().applyQuaternion(h.gripQ);
     b.position.copy(h.ball); b.lookAt(h.ball.clone().add(d));
   });
@@ -3564,7 +3686,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
+  updateShiftSize(); updateScream(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -4005,7 +4127,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 59;
+const GAME_VERSION = 60;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
@@ -4384,6 +4506,15 @@ function zoneOf(p) {
   return 'lobby';
 }
 let skyZone = 'lobby';
+function applySky(zone) {
+  if (zone === 'terrier') setSky(0x140a22, 0x3a2030);          // le Terrier : la nuit, un reste de rouge
+  else if (zone === 'foret') setSky(0x06110f, 0x16261e);       // la Forêt : nuit noire et verte
+  else if (zone === 'antre') setSky(0x05080f, 0x161d2e);       // le Camp : la nuit
+  else if (zone === 'ruines') setSky(0x0b0f1f, 0x2a2420);      // les Ruines : nuit dans le désert
+  else if (zone === 'chantier') setSky(0x07090f, 0x2b1d14);    // le Chantier : la nuit, un peu orange en bas
+  else setSky(0x3f86d6, 0xbfe0ff);
+  setDark(['terrier', 'foret', 'antre', 'ruines', 'chantier'].includes(zone));
+}
 function updatePortals(t) {
   const head = camera.position.clone().multiplyScalar(playerSize).add(phys.S.rig);
   portals.forEach(p => { p.glow.material.opacity = 0.4 + 0.2 * Math.sin(t * 3); });
@@ -4395,13 +4526,7 @@ function updatePortals(t) {
   const zone = zoneOf(head);
   if (zone !== skyZone) {
     skyZone = zone;
-    if (zone === 'terrier') setSky(0x140a22, 0x3a2030);          // le Terrier : la nuit, un reste de rouge
-    else if (zone === 'foret') setSky(0x06110f, 0x16261e);       // la Forêt : nuit noire et verte
-    else if (zone === 'antre') setSky(0x05080f, 0x161d2e);       // le Camp : la nuit
-    else if (zone === 'ruines') setSky(0x0b0f1f, 0x2a2420);      // les Ruines : nuit dans le désert
-    else if (zone === 'chantier') setSky(0x07090f, 0x2b1d14);    // le Chantier : la nuit, un peu orange en bas
-    else setSky(0x3f86d6, 0xbfe0ff);
-    setDark(['terrier', 'foret', 'antre', 'ruines', 'chantier'].includes(zone));
+    applySky(zone);
   }
   sky.position.copy(head);                             // le ciel suit la tête (il est toujours « à l'infini »)
   followSun(head);
