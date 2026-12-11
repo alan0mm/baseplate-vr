@@ -219,9 +219,48 @@ for (const b of LEVEL) {
   byColor.get(key).geos.push(geo);
   solids.push(solidOf(b, THREE.Vector3));
 }
+// ---------- Les ondes que voit la Gueule (voir updateWaves) : des anneaux peints directement sur la carte ----------
+// Comme c'est la matière des blocs qui les dessine, ils suivent le terrain et un mur les cache.
+// uWaves : pour chaque onde, son centre et son âge (0 → 1, -1 = éteinte). uWaveLim : jusqu'où elle va dans
+// chaque direction avant de taper un mur (une ligne par onde, une case par direction).
+const WAVE_MAX = 16, WAVE_DIRS = 64, WAVE_R = 5;
+const waveLim = new THREE.DataTexture(new Float32Array(WAVE_DIRS * WAVE_MAX), WAVE_DIRS, WAVE_MAX, THREE.RedFormat, THREE.FloatType);
+const waveUni = { uWaveOn: { value: 0 }, uWaves: { value: Array.from({ length: WAVE_MAX }, () => new THREE.Vector4(0, 0, 0, -1)) }, uWaveLim: { value: waveLim } };
+function waveShader(sh) {
+  Object.assign(sh.uniforms, waveUni);
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vWaveP; varying vec3 vWaveN;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWaveP = (modelMatrix * vec4(transformed, 1.0)).xyz; vWaveN = mat3(modelMatrix) * objectNormal;');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', `#include <common>
+      varying vec3 vWaveP; varying vec3 vWaveN;
+      uniform float uWaveOn; uniform vec4 uWaves[${WAVE_MAX}]; uniform highp sampler2D uWaveLim;
+      float waveRing(float d, float r, float px) { return 1.0 - smoothstep(0.035, 0.035 + px, abs(d - r)); }`)
+    .replace('#include <fog_fragment>', `#include <fog_fragment>
+      if (uWaveOn > 0.5) {
+        float px = clamp(length(fwidth(vWaveP)), 0.01, 0.3), glow = 0.0;
+        if (vWaveN.y > -0.5) for (int i = 0; i < ${WAVE_MAX}; i++) {   // (jamais sous un plafond)
+          vec4 w = uWaves[i];
+          if (w.w < 0.0) continue;
+          vec3 v = vWaveP - w.xyz;
+          float R = ${WAVE_R.toFixed(1)} * (1.0 - (1.0 - w.w) * (1.0 - w.w)), d = length(v);
+          if (v.y < -1.5 || v.y > 2.5 || d > R + 0.4) continue;
+          float lim = textureLod(uWaveLim, vec2(atan(v.z, v.x) / 6.2831853 + 0.5, (float(i) + 0.5) / ${WAVE_MAX.toFixed(1)}), 0.0).r;
+          if (length(v.xz) > lim + 0.12) continue;                     // derrière un mur
+          // 5 anneaux : blancs au milieu, de plus en plus gris vers le bord
+          float g = max(waveRing(d, R * 0.19, px), waveRing(d, R * 0.45, px));
+          g = max(g, 0.78 * waveRing(d, R * 0.69, px));
+          g = max(g, 0.50 * waveRing(d, R * 0.91, px));
+          g = max(g, 0.33 * waveRing(d, R, px));
+          glow = max(glow, g * (1.0 - smoothstep(0.5, 1.0, w.w)));
+        }
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0), glow);
+      }`);
+}
 byColor.forEach(({ color, line, geos }) => {
   const { tex, kind } = surfaceTexture(color, line);
   const mesh = new THREE.Mesh(mergeGeometries(geos), new THREE.MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 1.5, roughness: SURFACE_ROUGH[kind], metalness: kind === 'tole' ? 0.25 : 0 }));
+  mesh.material.onBeforeCompile = waveShader; mesh.material.userData.waves = waveUni;
   mesh.matrixAutoUpdate = false;     // la carte ne bouge jamais
   mesh.castShadow = mesh.receiveShadow = true;
   scene.add(mesh);
@@ -3592,6 +3631,64 @@ function updateScream() {
   if (cryHud.visible) drawCry(now);
 }
 
+// ---------- Les ondes : quand un gorille touche le sol (main ou corps), la Gueule voit une onde partir de là ----------
+// Une main qui reste posée n'en fait qu'une : un gorille qui ne bouge plus est invisible.
+const WAVE_TIME = 1400;                 // ms
+const waves = Array.from({ length: WAVE_MAX }, () => ({ start: -1e9 }));
+// jusqu'où l'onde va dans chaque direction avant un mur. On regarde un peu au-dessus du sol, pour que
+// l'onde passe par-dessus les marches et les caisses ; plus bas si on est sous quelque chose (tunnel).
+function waveLimits(p, row) {
+  const near = solids.filter(b => b.max.x > p.x - WAVE_R && b.min.x < p.x + WAVE_R && b.max.z > p.z - WAVE_R && b.min.z < p.z + WAVE_R);
+  let hits = [];
+  for (const up of [1.2, 0.6, 0.3]) {
+    const y = p.y + up;
+    hits = near.filter(b => b.min.y < y && b.max.y > y);
+    if (!hits.some(b => p.x > b.min.x && p.x < b.max.x && p.z > b.min.z && p.z < b.max.z)) break;
+  }
+  for (let j = 0; j < WAVE_DIRS; j++) {
+    const a = (j + 0.5) / WAVE_DIRS * Math.PI * 2 - Math.PI, dx = Math.cos(a), dz = Math.sin(a);
+    let lim = 99;
+    for (const b of hits) {
+      const x1 = (b.min.x - p.x) / dx, x2 = (b.max.x - p.x) / dx, z1 = (b.min.z - p.z) / dz, z2 = (b.max.z - p.z) / dz;
+      const t0 = Math.max(Math.min(x1, x2), Math.min(z1, z2)), t1 = Math.min(Math.max(x1, x2), Math.max(z1, z2));
+      if (t0 <= t1 && t1 > 0) lim = Math.min(lim, Math.max(t0, 0));
+    }
+    waveLim.image.data[row * WAVE_DIRS + j] = lim;
+  }
+  waveLim.needsUpdate = true;
+}
+function addWave(p, now) {
+  let i = 0;
+  waves.forEach((w, k) => { if (w.start < waves[i].start) i = k; });   // la plus vieille laisse sa place
+  waves[i].start = now;
+  waveUni.uWaves.value[i].set(p.x, p.y, p.z, 0);
+  waveLimits(p, i);
+}
+const _wp = new THREE.Vector3();
+function updateWaves() {
+  const now = performance.now(), on = iAmGueule();
+  if (on) remotes.forEach((r, id) => {
+    if (TAG.it.has(id) || TAG.dead.has(id) || r.rag || !r.av.root.visible) { r.ground = null; return; }
+    const s = r.av.size || 1, m = r.tgt;
+    const spots = [[m.hands[0].p, HAND_RADIUS * s, 0], [m.hands[1].p, HAND_RADIUS * s, 0], [m.h, CFG.BODY_RADIUS * s, CFG.BODY_DROP * s]];
+    r.ground = r.ground || [false, false, false];
+    spots.forEach(([p, rad, drop], k) => {
+      _wp.set(p[0], p[1] - drop, p[2]);
+      const hit = deepestIn(solids, _wp, rad + (r.ground[k] ? 0.1 : 0.04));   // (un peu de marge : une main qui tremble ne refait pas d'onde)
+      const floor = !!hit && hit.normal.y >= CFG.FLOOR_MIN_UP;
+      if (floor && !r.ground[k]) addWave(hit.point, now);
+      r.ground[k] = floor;
+    });
+  });
+  let any = false;
+  waves.forEach((w, i) => {
+    const age = (now - w.start) / WAVE_TIME;
+    waveUni.uWaves.value[i].w = on && age < 1 ? age : -1;
+    if (on && age < 1) any = true;
+  });
+  waveUni.uWaveOn.value = any ? 1 : 0;
+}
+
 // ---------- La lampe : B (manette droite) l'allume / l'éteint ; les autres voient le faisceau ----------
 let myLamp = false, lampWas = false;
 const lamp = new THREE.SpotLight(0xfff1d6, 0, 30, 0.45, 0.5, 2);
@@ -3686,7 +3783,7 @@ function updateTag(now, dt) {
   updateTimer(now);
   updateVoice();
   updateStruggle(dt);
-  updateShiftSize(); updateScream(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
+  updateShiftSize(); updateScream(); updateWaves(); updatePing(); updateLamp(); updateDecor(dt); updateEaten();
   updateAmbience(now);
   hostTagTick(now);
   if (!net.online() && TAG.phase !== 'wait') { TAG.phase = 'wait'; TAG.it.clear(); tagSeen.round = 0; tagSeen.phase = 'wait'; refreshTagColors(); drawScreen(); }
@@ -4127,7 +4224,7 @@ const screenFoot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.04), new T
 screenFoot.position.set(KEYPAD.x, KEYPAD.top + 0.08, KEYPAD.z - KEYPAD.size / 2 - 0.06);
 scene.add(screenFoot);
 
-const GAME_VERSION = 60;
+const GAME_VERSION = 61;
 function drawScreen() {
   const g = screenCanvas.getContext('2d');
   g.fillStyle = '#0b1a2a'; g.fillRect(0, 0, 512, 256);
